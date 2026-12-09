@@ -1,4 +1,4 @@
-# Shopro × 支付宝 AI 付（AI 网页应用收款）对接说明
+        # Shopro × 支付宝 AI 付（AI 网页应用收款）对接说明
 
 > Skill：`@alipay/alipay-aipay` v1.7.0（安装路径 `C:\Users\Administrator\.agents\skills\alipay-aipay`）
 > 产品：AI 网页应用收款（webpay），接口 `alipay.trade.page.pay`，签约 `salesCode=I1080300001000041203`、`appType=PC_WEB`

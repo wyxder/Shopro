@@ -106,8 +106,10 @@ export interface CreditLog {
   user_id: string;
   amount: number;
   type: 'video_generate' | 'template_download' | 'material_upload' | 'purchase' | 'refund' | 'bonus' | 'deduct';
+  action?: string;
   description: string;
   credits_after: number;
+  balance_after?: number;
   created_at: string;
 }
 

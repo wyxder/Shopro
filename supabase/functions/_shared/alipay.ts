@@ -186,9 +186,21 @@ export async function finalizePaidOrder(
         .eq('user_id', updated.user_id)
         .maybeSingle();
       const currentCreditsTotal = currentPlan?.credits_total || 0;
+      // 用户尚无套餐记录时回退到免费版，禁止把加油包本身写成当前套餐
+      let basePlanId = currentPlan?.plan_id ?? null;
+      if (!basePlanId) {
+        const { data: freePlan } = await admin
+          .from('plans')
+          .select('id')
+          .eq('level', 0)
+          .order('level', { ascending: true })
+          .limit(1)
+          .maybeSingle();
+        basePlanId = freePlan?.id ?? plan.id;
+      }
       await admin.from('user_plans').upsert({
         user_id: updated.user_id,
-        plan_id: currentPlan?.plan_id ?? plan.id,
+        plan_id: basePlanId,
         credits_total: currentCreditsTotal + plan.credits,
         status: currentPlan?.status || 'active',
         updated_at: nowIso,

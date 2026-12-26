@@ -480,25 +480,65 @@ function fmtCreditTime(d: string) {
 }
 
 // ── 积分详情与充值弹窗 ───────────────────────────────────────────────────
+interface RechargePackage {
+  id: string;
+  name: string;
+  credits: number;
+  bonus: number;
+  price: number;
+  tag: string;
+  popular?: boolean;
+}
+
 function CreditsDetailModal({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const { user } = useAuth();
   const { creditsLeft, refresh: refreshCredits } = useCredits();
   const [activeTab, setActiveTab] = useState<'recharge' | 'history'>('recharge');
-  const [selectedPkg, setSelectedPkg] = useState<string>('pkg-2');
+  const [packages, setPackages] = useState<RechargePackage[]>([]);
+  const [loadingPkgs, setLoadingPkgs] = useState(false);
+  const [selectedPkg, setSelectedPkg] = useState<string>('');
   const [couponCode, setCouponCode] = useState('');
   const [redeeming, setRedeeming] = useState(false);
   const [logs, setLogs] = useState<CreditLog[]>([]);
   const [loadingLogs, setLoadingLogs] = useState(false);
 
-  const PACKAGES = [
-    { id: 'pkg-1', name: '基础体验包', credits: 100, bonus: 0, price: 10, tag: '生成 10 个视频' },
-    { id: 'pkg-2', name: '爆款进阶包', credits: 500, bonus: 50, price: 50, tag: '🔥 生成 55 个视频', popular: true },
-    { id: 'pkg-3', name: '团队尊享包', credits: 1000, bonus: 150, price: 100, tag: '👑 生成 115 个视频' },
-    { id: 'pkg-4', name: '全能旗舰包', credits: 3000, bonus: 600, price: 300, tag: '💎 生成 360 个视频' },
-  ];
-
   const [payDialogOpen, setPayDialogOpen] = useState(false);
-  const [payPkg, setPayPkg] = useState({ name: '爆款进阶包', price: '50', credits: '550' });
+  const [payPkg, setPayPkg] = useState({ name: '', price: '', credits: '', planId: '' });
+
+  // 充值套餐必须来自 plans 表 level<0 的加油包，服务端按 plan_id 定价才能成功下单与到账
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    (async () => {
+      setLoadingPkgs(true);
+      try {
+        const { data, error } = await supabase
+          .from('plans')
+          .select('id, name, price, credits, is_popular, level')
+          .lt('level', 0)
+          .order('level', { ascending: true });
+        if (error) throw error;
+        const list: RechargePackage[] = (Array.isArray(data) ? data : []).map((p) => ({
+          id: String(p.id),
+          name: String(p.name),
+          credits: Number(p.credits) || 0,
+          bonus: 0,
+          price: Number(p.price) || 0,
+          tag: `约 ${Math.floor((Number(p.credits) || 0) / 10)} 个成片`,
+          popular: Boolean(p.is_popular),
+        }));
+        if (cancelled) return;
+        setPackages(list);
+        setSelectedPkg(list.find((p) => p.popular)?.id ?? list[0]?.id ?? '');
+      } catch (err) {
+        console.error('[CreditsDetailModal] 加载充值套餐失败:', err);
+        if (!cancelled) setPackages([]);
+      } finally {
+        if (!cancelled) setLoadingPkgs(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [open]);
 
   // 真实积分变动明细：从 credit_logs 读取当前用户最近流水（与 CreditsPage 口径一致）
   const loadLogs = useCallback(async () => {
@@ -507,7 +547,7 @@ function CreditsDetailModal({ open, onOpenChange }: { open: boolean; onOpenChang
     try {
       const { data } = await supabase
         .from('credit_logs')
-        .select('id, user_id, amount, type, description, credits_after, created_at')
+        .select('id, user_id, amount, type, action, description, credits_after, balance_after, created_at')
         .eq('user_id', user.id)
         .order('created_at', { ascending: false })
         .limit(20);
@@ -558,11 +598,12 @@ function CreditsDetailModal({ open, onOpenChange }: { open: boolean; onOpenChang
     }
   };
 
-  const handlePay = (pkg: typeof PACKAGES[0]) => {
+  const handlePay = (pkg: RechargePackage) => {
     setPayPkg({
       name: pkg.name,
       price: String(pkg.price),
       credits: String(pkg.credits + pkg.bonus),
+      planId: pkg.id,
     });
     setPayDialogOpen(true);
   };
@@ -625,8 +666,17 @@ function CreditsDetailModal({ open, onOpenChange }: { open: boolean; onOpenChang
           {activeTab === 'recharge' ? (
             <>
               {/* 充值套餐网格：移动端精致紧凑排版 */}
+              {loadingPkgs ? (
+                <div className="flex items-center justify-center py-8 gap-2 text-xs text-zinc-400">
+                  <Loader2 className="w-4 h-4 animate-spin" />正在加载充值套餐…
+                </div>
+              ) : packages.length === 0 ? (
+                <div className="flex flex-col items-center justify-center py-8 gap-2 text-xs text-zinc-400">
+                  <CreditCard className="w-6 h-6 text-zinc-600" />暂无可购充值套餐，请稍后重试
+                </div>
+              ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-3">
-                {PACKAGES.map(pkg => (
+                {packages.map(pkg => (
                   <div
                     key={pkg.id}
                     onClick={() => setSelectedPkg(pkg.id)}
@@ -674,6 +724,7 @@ function CreditsDetailModal({ open, onOpenChange }: { open: boolean; onOpenChang
                   </div>
                 ))}
               </div>
+              )}
 
               {/* 兑换码兑换 */}
               <div className="mt-2 p-2.5 sm:p-3 rounded-xl bg-white/5 border border-white/10 space-y-1.5">
@@ -729,7 +780,7 @@ function CreditsDetailModal({ open, onOpenChange }: { open: boolean; onOpenChang
                         <span className={cn('text-sm font-bold font-mono block', isGain ? 'text-emerald-400' : 'text-pink-400')}>
                           {isGain ? `+${log.amount}` : log.amount}
                         </span>
-                        <span className="text-[10px] text-zinc-500">余额 {log.credits_after}</span>
+                        <span className="text-[10px] text-zinc-500">余额 {log.credits_after ?? log.balance_after ?? '--'}</span>
                       </div>
                     </div>
                   );
@@ -747,6 +798,7 @@ function CreditsDetailModal({ open, onOpenChange }: { open: boolean; onOpenChang
       pkgName={payPkg.name}
       price={payPkg.price}
       credits={payPkg.credits}
+      planId={payPkg.planId}
     />
     </>
   );

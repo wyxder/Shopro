@@ -128,53 +128,6 @@ function PlanCard({ plan, isCurrent, onSelect, idx }: {
   );
 }
 
-const MOCK_LOGS: CreditLog[] = [
-  {
-    id: 'mock-1',
-    user_id: 'mock-user',
-    type: 'bonus',
-    amount: 100,
-    credits_after: 100,
-    description: '新用户注册，系统赠送免费版初始积分',
-    created_at: new Date(Date.now() - 2 * 24 * 3600 * 1000).toISOString(),
-  },
-  {
-    id: 'mock-2',
-    user_id: 'mock-user',
-    type: 'material_upload',
-    amount: 10,
-    credits_after: 110,
-    description: '完成首次头像及个人资料完善奖励',
-    created_at: new Date(Date.now() - 1.5 * 24 * 3600 * 1000).toISOString(),
-  },
-  {
-    id: 'mock-3',
-    user_id: 'mock-user',
-    type: 'video_generate',
-    amount: -10,
-    credits_after: 100,
-    description: '生成智能带货视频《智能空气炸锅宣传片V1》',
-    created_at: new Date(Date.now() - 1 * 24 * 3600 * 1000).toISOString(),
-  },
-  {
-    id: 'mock-4',
-    user_id: 'mock-user',
-    type: 'template_download',
-    amount: -5,
-    credits_after: 95,
-    description: '下载《爆款服装带货转场模板》',
-    created_at: new Date(Date.now() - 12 * 3600 * 1000).toISOString(),
-  },
-  {
-    id: 'mock-5',
-    user_id: 'mock-user',
-    type: 'material_upload',
-    amount: 5,
-    credits_after: 100,
-    description: '上传商超果蔬背景空镜素材奖励',
-    created_at: new Date(Date.now() - 2 * 3600 * 1000).toISOString(),
-  }
-];
 
 // ── 主页面 ────────────────────────────────────────────────────────────────
 export default function CreditsPage() {
@@ -207,10 +160,7 @@ export default function CreditsPage() {
   const [page, setPage] = useState(0);
   const PAGE_SIZE = 10;
 
-  const isMockLogs = logs.length === 0;
-  const displayLogs = isMockLogs
-    ? MOCK_LOGS.filter(log => logType === 'all' || log.type === logType)
-    : logs;
+  const displayLogs = logs;
 
   // 支付相关
   const [payOpen, setPayOpen] = useState(false);
@@ -328,12 +278,11 @@ export default function CreditsPage() {
     }
   };
 
-  // 积分使用率
-  const usagePercent = userPlan?.plan
-    ? Math.min(100, Math.round((userPlan.credits_used / Math.max(userPlan.plan.credits, 1)) * 100))
+  // 积分使用率（以 credits_total 为分母，加油包叠加后仍准确）
+  const usagePercent = userPlan && userPlan.credits_total > 0
+    ? Math.min(100, Math.round((userPlan.credits_used / userPlan.credits_total) * 100))
     : 0;
-  // TODO: Fix the formula? user_plans now uses credits_total and credits_used.
-  const creditsLeft = userPlan ? userPlan.credits_total - userPlan.credits_used : 0;
+  const creditsLeft = userPlan ? Math.max(0, userPlan.credits_total - userPlan.credits_used) : 0;
 
   return (
     <div className="p-4 md:p-6 space-y-6">
@@ -451,7 +400,7 @@ export default function CreditsPage() {
               {/* 快速统计 */}
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                 {[
-                  { label: '总积分', value: (userPlan.plan?.credits || 0).toLocaleString(), icon: Zap, color: 'text-primary' },
+                  { label: '总积分', value: userPlan.credits_total.toLocaleString(), icon: Zap, color: 'text-primary' },
                   { label: '已使用', value: userPlan.credits_used.toLocaleString(), icon: TrendingDown, color: 'text-destructive' },
                   { label: '剩余积分', value: creditsLeft.toLocaleString(), icon: TrendingUp, color: 'text-success' },
                   { label: '使用率', value: `${usagePercent}%`, icon: CreditCard, color: 'text-info' },
@@ -548,7 +497,7 @@ export default function CreditsPage() {
                 <SelectItem value="deduct">扣除</SelectItem>
               </SelectContent>
             </Select>
-            <p className="text-xs text-muted-foreground">共 {isMockLogs ? displayLogs.length : logs.length} 条记录 {isMockLogs && '(演示示例)'}</p>
+            <p className="text-xs text-muted-foreground">共 {logs.length} 条记录</p>
           </div>
 
           {/* 表格 */}
@@ -593,12 +542,7 @@ export default function CreditsPage() {
           ) : (
             <>
               <Card className="relative overflow-hidden border border-border/60">
-                {isMockLogs && (
-                  <div className="absolute top-2 right-2 bg-indigo-50 dark:bg-indigo-950/30 text-indigo-600 dark:text-indigo-400 text-[10px] px-2.5 py-1 rounded-full border border-indigo-100 dark:border-indigo-900/30 font-semibold flex items-center gap-1">
-                    <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-pulse" />
-                    系统初始演示记录
-                  </div>
-                )}
+
                 <div className="overflow-x-auto w-full max-w-full">
                   <Table className="[&>div]:max-w-full">
                     <TableHeader>
@@ -612,7 +556,7 @@ export default function CreditsPage() {
                     </TableHeader>
                     <TableBody>
                       {displayLogs.map(log => {
-                        const typeInfo = TYPE_LABELS[log.type] ?? { label: log.type, cls: 'bg-muted text-muted-foreground' };
+                        const typeInfo = TYPE_LABELS[log.action ?? ''] ?? TYPE_LABELS[log.type] ?? { label: log.type, cls: 'bg-muted text-muted-foreground' };
                         return (
                           <TableRow key={log.id}>
                             <TableCell className="whitespace-nowrap text-sm text-muted-foreground">{fmtDate(log.created_at)}</TableCell>
@@ -629,7 +573,7 @@ export default function CreditsPage() {
                               {log.amount > 0 ? `+${log.amount}` : log.amount}
                             </TableCell>
                             <TableCell className="whitespace-nowrap text-sm text-right font-medium">
-                              {log.credits_after.toLocaleString()}
+                              {(log.credits_after ?? log.balance_after ?? 0).toLocaleString()}
                             </TableCell>
                           </TableRow>
                         );
@@ -646,7 +590,7 @@ export default function CreditsPage() {
                   <Button size="sm" variant="outline" className="h-8" disabled={page === 0} onClick={() => setPage(p => p - 1)}>
                     上一页
                   </Button>
-                  <Button size="sm" variant="outline" className="h-8" disabled={isMockLogs || logs.length < PAGE_SIZE} onClick={() => setPage(p => p + 1)}>
+                  <Button size="sm" variant="outline" className="h-8" disabled={logs.length < PAGE_SIZE} onClick={() => setPage(p => p + 1)}>
                     下一页
                   </Button>
                 </div>

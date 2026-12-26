@@ -14,9 +14,8 @@ jobs:
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
-        with:
-          version: 10
-
+        # 不在 action 里重复指定 version：统一由 package.json#packageManager 决定，
+        # 避免 ERR_PNPM_BAD_PM_VERSION（Multiple versions of pnpm specified）
       - name: Setup Node
         uses: actions/setup-node@v4
         with:

@@ -149,6 +149,9 @@ Windows 环境不支持通过 Skill 自动执行开通流程，已由登记消�
 - **订单不一致**（支付宝已支付本地 pending）：以 `alipay-trade-query` 为准手动补偿；若 credit_logs 与 user_plans 不一致，检查 finalizePaidOrder 日志（乐观锁保证只会单侧发放）。
 - **退款结果未知**：`fund_change` 非 Y 时禁止视为成功，≥10 秒后用原 `out_request_no` 调 `refundQuery`；重试退款必须复用原编号与参数。
 - **503 支付配置未完成**：Secrets 未注入或拼写不符，按第三节补注入。
+- **下单成功但前端未跳转收银台**：线上既有 Edge Function 返回字段为 `form_html`（非 `payment_html`）。前端 `createAlipayOrder` 已同时兼容 `payment_html` / `paymentHtml` / `payment_url` / `form_html` / `formHtml`，修改返回字段时需保持该兼容链。
+- **交易查询报“缺少 order_no”**：线上既有 `alipay-trade-query` 从 POST JSON body 读取 `order_no`，仓库新版函数同时支持 GET `?order_no=`；前端优先 POST body，遇方法不匹配自动回退 GET。
+- **支付完成回跳 404**：线上统一下单函数的 `return_url` 指向 `/payment/result`，前端已注册该路由并与 `/alipay-return` 等价，两个路径都进入同一结果查询页。
 
 ## 九、本地校验记录
 

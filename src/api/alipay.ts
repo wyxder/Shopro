@@ -93,9 +93,15 @@ export async function createAlipayOrder(planId: string): Promise<AlipayOrderResu
   if (data?.code !== 0 || !data?.data) throw new Error(data?.message || '下单失败');
 
   const payload = data.data as Record<string, unknown>;
-  const paymentHtml = payload.payment_html ?? payload.paymentHtml ?? payload.payment_url;
+  // 兼容不同版本 Edge Function 的返回字段：线上实际返回 form_html，仓库新版返回 payment_html
+  const paymentHtml =
+    payload.payment_html ??
+    payload.paymentHtml ??
+    payload.payment_url ??
+    payload.form_html ??
+    payload.formHtml;
   if (typeof paymentHtml !== 'string' || !paymentHtml.trim()) {
-    throw new Error('支付服务未返回支付宝支付表单，请检查 Edge Function 的 ALIPAY_* 配置');
+    throw new Error('支付服务未返回支付表单，请稍后重试');
   }
 
   return {
@@ -208,13 +214,42 @@ export function renderAndSubmitAlipayForm(paymentHtml: string): void {
   throw new Error('支付表单解析失败，请重试');
 }
 
-/** 交易查询兜底：GET 参数必须拼接在 URL 上（.rules/supabase-edge-function-get-body） */
+/**
+ * 交易查询兜底
+ * 线上 Edge Function 从 POST JSON body 读取 order_no；仓库新版函数约定 GET + query 参数。
+ * 优先按线上契约发起，方法/参数不匹配时自动回退 GET 模式。
+ */
 export async function queryAlipayOrder(orderNo: string): Promise<AlipayQueryResult> {
-  const { data, error } = await supabase.functions.invoke(
-    `alipay-trade-query?order_no=${encodeURIComponent(orderNo)}`,
-    { body: {} },
-  );
-  if (error) throw await extractInvokeError(error);
+  let data: any = null;
+  let error: any = null;
+
+  try {
+    const res = await supabase.functions.invoke('alipay-trade-query', {
+      body: { order_no: orderNo },
+    });
+    data = res.data;
+    error = res.error;
+  } catch (e) {
+    error = e;
+  }
+
+  if (error) {
+    const firstErr = await extractInvokeError(error);
+    if (/仅支持\s*GET|缺少\s*order_no|405/i.test(firstErr.message)) {
+      const fallback = await supabase.functions.invoke(
+        `alipay-trade-query?order_no=${encodeURIComponent(orderNo)}`,
+        { method: 'GET' },
+      );
+      if (fallback.error) throw await extractInvokeError(fallback.error);
+      data = fallback.data;
+    } else if (/交易不存在|TRADE_NOT_EXIST/i.test(firstErr.message)) {
+      // 尚未在支付宝侧创建交易（未扫码/未登录收银台），前端按未完成处理
+      return { order_no: orderNo, local_status: 'pending', trade_status: 'NOT_EXIST', amount: '' };
+    } else {
+      throw firstErr;
+    }
+  }
+
   if (data?.code !== 0 || !data?.data) throw new Error(data?.message || '订单查询失败');
   return data.data as AlipayQueryResult;
 }

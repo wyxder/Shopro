@@ -207,6 +207,9 @@ function AppRoutes() {
         <Routes>
           <Route path="/landing" element={<LandingPage />} />
           <Route path="/login" element={<LoginPage />} />
+          {/* 支付宝同步回跳：即使会话短暂失效也保留订单号并渲染结果页 */}
+          <Route path="/alipay-return" element={<AlipayReturnPage />} />
+          <Route path="/payment/result" element={<AlipayReturnPage />} />
           <Route path="*" element={<Navigate to="/landing" replace />} />
         </Routes>
       </Suspense>
@@ -235,6 +238,8 @@ function AppRoutes() {
                   <Route path="/templates" element={<TemplatesPage />} />
                   <Route path="/credits" element={<CreditsPage />} />
                   <Route path="/alipay-return" element={<AlipayReturnPage />} />
+                  {/* 线上统一下单函数 return_url 指向 /payment/result，与 /alipay-return 等价 */}
+                  <Route path="/payment/result" element={<AlipayReturnPage />} />
                   <Route path="/script" element={<ScriptPage />} />
                   <Route path="/style-copy" element={<StyleCopyPage />} />
                   <Route path="/knowledge" element={<KnowledgePage />} />

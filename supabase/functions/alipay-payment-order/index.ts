@@ -127,6 +127,8 @@ Deno.serve(async (req) => {
       order_id: order.id,
       payment_html: paymentHtml,
       payment_url: paymentHtml,
+      // 兼容既有客户端契约（历史上该字段名为 form_html）
+      form_html: paymentHtml,
       plan_name: plan.name,
       amount: totalAmount,
     }, corsHeaders);

@@ -1,7 +1,8 @@
 // 支付宝 AI 网页应用收款 - 交易查询 Edge Function（alipay.trade.query）
 // 用途：同步回跳结果页与前端轮询兜底（本地无公网 notify_url 时的最终一致性来源）。
-// 调用方式（遵循 GET 参数拼 URL 规范）：
-//   supabase.functions.invoke(`alipay-trade-query?order_no=${orderNo}`, { body: {} })
+// 调用方式（双契约兼容）：
+//   1) POST JSON { order_no }（与线上既有客户端一致）
+//   2) GET ?order_no=xxx（遵循 GET 参数拼 URL 规范）
 // 服务端查单成功后如为已支付，执行幂等补偿入账（finalizePaidOrder），不信任前端传入的支付结果。
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { handleCorsPreflight, getCorsHeaders } from '../_shared/cors.ts';
@@ -31,12 +32,20 @@ Deno.serve(async (req) => {
   if (preflight) return preflight;
   const corsHeaders = getCorsHeaders(req);
 
-  if (req.method !== 'GET') return err('仅支持 GET', corsHeaders, 405);
+  if (req.method !== 'GET' && req.method !== 'POST') return err('仅支持 GET/POST', corsHeaders, 405);
 
   const authHeader = req.headers.get('Authorization');
   if (!authHeader) return err('未授权', corsHeaders, 401);
   const url = new URL(req.url);
-  const orderNo = (url.searchParams.get('order_no') || '').trim();
+  let orderNo = (url.searchParams.get('order_no') || '').trim();
+  if (!orderNo && req.method === 'POST') {
+    try {
+      const body = await req.json();
+      orderNo = String((body as { order_no?: unknown })?.order_no ?? '').trim();
+    } catch {
+      // body 为空或非 JSON 时保持 orderNo 为空，走下方缺参分支
+    }
+  }
   if (!orderNo) return err('缺少 order_no', corsHeaders);
 
   try {

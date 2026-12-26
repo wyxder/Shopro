@@ -18,6 +18,7 @@ import {
 } from '@/components/ui/select';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
+import { useAuth } from '@/contexts/AuthContext';
 import {
   approvePolicy, approveWriteback, clearMyPreferences, confirmPolicy, createCycle, createProposal,
   distillSkills, getRewardModel, inferPolicies, listAdapters, listCycles, listEvidence, listPolicies,
@@ -28,6 +29,14 @@ import type {
   CycleTrigger, OptimizationProposal, PersonalizationAdapter, PreferenceEvidence, RewardModel,
   RsiCycle, ShadowRegression, Skill, UserPolicy,
 } from '@/types/rsi';
+import type { DataSource } from '@/lib/sample-data';
+import { resolveDataSource, resolveNode } from '@/lib/sample-data';
+import { useSampleAware } from '@/lib/sample-data/useSampleAware';
+import {
+  getRsiAdaptersSample, getRsiCyclesSample, getRsiEvidenceSample, getRsiPoliciesSample,
+  getRsiRewardModelSample, getRsiSkillsSample,
+} from '@/lib/sample-data/rsiSample';
+import SampleBadge from '@/components/rsi/SampleBadge';
 
 // ─── 公共小件 ────────────────────────────────────────────────────────────────
 type CycleWithDetails = RsiCycle & {
@@ -90,7 +99,10 @@ function SectionEmpty({ text }: { text: string }) {
 
 // ─── 闭环总览 ────────────────────────────────────────────────────────────────
 function CycleOverviewTab() {
+  const { user } = useAuth();
   const [cycles, setCycles] = useState<CycleWithDetails[]>([]);
+  const [source, setSource] = useState<DataSource>('real');
+  const { isSample } = useSampleAware(source);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [targetRef, setTargetRef] = useState('');
@@ -99,14 +111,34 @@ function CycleOverviewTab() {
 
   const load = useCallback(async () => {
     setLoading(true);
-    const res = await listCycles();
-    if (res.success && res.data) setCycles(res.data as CycleWithDetails[]);
-    setLoading(false);
-  }, []);
+    try {
+      if (!user) {
+        setCycles(getRsiCyclesSample());
+        setSource('sample');
+        return;
+      }
+      const res = await listCycles();
+      const { data, source: src } = resolveDataSource<CycleWithDetails>(
+        res.success && res.data ? (res.data as CycleWithDetails[]) : null,
+        getRsiCyclesSample(),
+      );
+      setCycles(data);
+      setSource(src);
+    } catch {
+      toast.error('示例数据加载失败，请重试');
+      setCycles([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [user]);
 
   useEffect(() => { load(); }, [load]);
 
   const runAction = async (fn: () => Promise<{ success: boolean; error: Error | null }>, successText: string) => {
+    if (isSample) {
+      toast.info('示例数据不可用于写回');
+      return false;
+    }
     setBusy(true);
     try {
       const res = await fn();
@@ -136,6 +168,7 @@ function CycleOverviewTab() {
         <CardHeader className="pb-2">
           <CardTitle className="text-sm flex items-center gap-2">
             <Workflow className="w-4 h-4 text-primary" />新建自进化闭环
+            {isSample && <SampleBadge />}
           </CardTitle>
         </CardHeader>
         <CardContent className="flex flex-col md:flex-row gap-2">
@@ -310,7 +343,10 @@ function CycleOverviewTab() {
 
 // ─── L1 策略 ─────────────────────────────────────────────────────────────────
 function PolicyTab() {
+  const { user } = useAuth();
   const [policies, setPolicies] = useState<UserPolicy[]>([]);
+  const [source, setSource] = useState<DataSource>('real');
+  const { isSample } = useSampleAware(source);
   const [keyword, setKeyword] = useState('');
   const [scene, setScene] = useState('');
   const [platform, setPlatform] = useState('');
@@ -319,18 +355,38 @@ function PolicyTab() {
 
   const load = useCallback(async () => {
     setLoading(true);
-    const res = await listPolicies({
-      keyword: keyword.trim() || undefined,
-      scene: scene.trim() || undefined,
-      platform: platform.trim() || undefined,
-    });
-    if (res.success && res.data) setPolicies(res.data);
-    setLoading(false);
-  }, [keyword, scene, platform]);
+    try {
+      if (!user) {
+        setPolicies(getRsiPoliciesSample());
+        setSource('sample');
+        return;
+      }
+      const res = await listPolicies({
+        keyword: keyword.trim() || undefined,
+        scene: scene.trim() || undefined,
+        platform: platform.trim() || undefined,
+      });
+      const { data, source: src } = resolveDataSource<UserPolicy>(
+        res.success && res.data ? res.data : null,
+        getRsiPoliciesSample(),
+      );
+      setPolicies(data);
+      setSource(src);
+    } catch {
+      toast.error('示例数据加载失败，请重试');
+      setPolicies([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [user, keyword, scene, platform]);
 
   useEffect(() => { load(); }, []);
 
   const runAction = async (fn: () => Promise<{ success: boolean; error: Error | null }>, text: string) => {
+    if (isSample) {
+      toast.info('示例数据不可用于写回');
+      return;
+    }
     setBusy(true);
     try {
       const res = await fn();
@@ -348,6 +404,7 @@ function PolicyTab() {
         <CardHeader className="pb-2">
           <CardTitle className="text-sm flex items-center gap-2">
             <Brain className="w-4 h-4 text-primary" />用户级策略（L1 · 理解用户偏好）
+            {isSample && <SampleBadge />}
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -425,28 +482,63 @@ function PolicyTab() {
 
 // ─── L2 品味 ─────────────────────────────────────────────────────────────────
 function PreferenceTab() {
+  const { user } = useAuth();
   const [evidence, setEvidence] = useState<PreferenceEvidence[]>([]);
   const [reward, setReward] = useState<RewardModel | null>(null);
   const [adapters, setAdapters] = useState<PersonalizationAdapter[]>([]);
+  const [source, setSource] = useState<DataSource>('real');
+  const { isSample } = useSampleAware(source);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
-    const [evRes, rmRes, adRes] = await Promise.all([
-      listEvidence({}),
-      getRewardModel(),
-      listAdapters(),
-    ]);
-    if (evRes.success && evRes.data) setEvidence(evRes.data);
-    if (rmRes.success && rmRes.data) setReward(rmRes.data);
-    if (adRes.success && adRes.data) setAdapters(adRes.data);
-    setLoading(false);
-  }, []);
+    try {
+      if (!user) {
+        setEvidence(getRsiEvidenceSample());
+        setReward(getRsiRewardModelSample());
+        setAdapters(getRsiAdaptersSample());
+        setSource('sample');
+        return;
+      }
+      const [evRes, rmRes, adRes] = await Promise.all([
+        listEvidence({}),
+        getRewardModel(),
+        listAdapters(),
+      ]);
+      const ev = resolveDataSource<PreferenceEvidence>(
+        evRes.success && evRes.data ? evRes.data : null,
+        getRsiEvidenceSample(),
+      );
+      const rm = resolveNode<RewardModel>(
+        rmRes.success && rmRes.data ? rmRes.data : null,
+        getRsiRewardModelSample(),
+      );
+      const ad = resolveDataSource<PersonalizationAdapter>(
+        adRes.success && adRes.data ? adRes.data : null,
+        getRsiAdaptersSample(),
+      );
+      setEvidence(ev.data);
+      setReward(rm.data);
+      setAdapters(ad.data);
+      setSource(ev.source === 'sample' || rm.source === 'sample' || ad.source === 'sample' ? 'sample' : 'real');
+    } catch {
+      toast.error('示例数据加载失败，请重试');
+      setEvidence([]);
+      setReward(null);
+      setAdapters([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [user]);
 
   useEffect(() => { load(); }, [load]);
 
   const handleToggle = async (adapter: PersonalizationAdapter, enabled: boolean) => {
+    if (isSample) {
+      toast.info('示例数据不可用于写回');
+      return;
+    }
     setBusy(true);
     try {
       const res = await toggleAdapter(adapter.id, enabled);
@@ -459,6 +551,10 @@ function PreferenceTab() {
   };
 
   const handleClear = async () => {
+    if (isSample) {
+      toast.info('示例数据不可用于写回');
+      return;
+    }
     setBusy(true);
     try {
       const res = await clearMyPreferences();
@@ -477,6 +573,7 @@ function PreferenceTab() {
           <CardHeader className="pb-2">
             <CardTitle className="text-sm flex items-center gap-2">
               <TrendingUp className="w-4 h-4 text-primary" />奖励模型（L2 · 理解用户品味）
+              {isSample && <SampleBadge />}
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-2">
@@ -508,6 +605,7 @@ function PreferenceTab() {
           <CardHeader className="pb-2">
             <CardTitle className="text-sm flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-primary" />个性化适配
+              {isSample && <SampleBadge />}
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
@@ -537,7 +635,10 @@ function PreferenceTab() {
 
       <Card>
         <CardHeader className="pb-2">
-          <CardTitle className="text-sm">偏好证据（采纳 / 修改 / 重试 / 选择）</CardTitle>
+          <CardTitle className="text-sm flex items-center gap-2">
+            偏好证据（采纳 / 修改 / 重试 / 选择）
+            {isSample && <SampleBadge />}
+          </CardTitle>
         </CardHeader>
         <CardContent>
           {loading ? (
@@ -572,20 +673,43 @@ function PreferenceTab() {
 
 // ─── L3 技能 ─────────────────────────────────────────────────────────────────
 function SkillTab() {
+  const { user } = useAuth();
   const [skills, setSkills] = useState<Skill[]>([]);
+  const [source, setSource] = useState<DataSource>('real');
+  const { isSample } = useSampleAware(source);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
-    const res = await listSkills('');
-    if (res.success && res.data) setSkills(res.data);
-    setLoading(false);
-  }, []);
+    try {
+      if (!user) {
+        setSkills(getRsiSkillsSample());
+        setSource('sample');
+        return;
+      }
+      const res = await listSkills('');
+      const { data, source: src } = resolveDataSource<Skill>(
+        res.success && res.data ? res.data : null,
+        getRsiSkillsSample(),
+      );
+      setSkills(data);
+      setSource(src);
+    } catch {
+      toast.error('示例数据加载失败，请重试');
+      setSkills([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [user]);
 
   useEffect(() => { load(); }, [load]);
 
   const runAction = async (fn: () => Promise<{ success: boolean; error: Error | null }>, text: string) => {
+    if (isSample) {
+      toast.info('示例数据不可用于写回');
+      return;
+    }
     setBusy(true);
     try {
       const res = await fn();
@@ -603,6 +727,7 @@ function SkillTab() {
         <CardHeader className="pb-2">
           <CardTitle className="text-sm flex items-center gap-2">
             <Brain className="w-4 h-4 text-primary" />技能库（L3 · 理解用户工作方式）
+            {isSample && <SampleBadge />}
           </CardTitle>
         </CardHeader>
         <CardContent className="flex items-center justify-between gap-3 flex-wrap">

@@ -35,6 +35,19 @@ function err(message: string, code: number, status: number, req: Request): Respo
   });
 }
 
+/**
+ * 变异类 action 白名单：示例数据来源（source='sample'）统一拒绝写回，
+ * 命中即返回 SAMPLE_READONLY(4300)，且不写 audit_logs 与 model_calls。
+ */
+const MUTATION_ACTIONS: ReadonlySet<string> = new Set([
+  'submit_suggestion_feedback',
+  'create_cycle', 'run_attribution', 'create_proposal', 'start_shadow_regression',
+  'approve_writeback', 'rollback_writeback',
+  'infer_policies', 'confirm_policy', 'submit_policy_for_approval', 'approve_policy', 'rollback_policy',
+  'toggle_adapter', 'clear_my_preferences',
+  'distill_skills', 'verify_skill', 'offline_skill', 'rollback_skill',
+]);
+
 /** 提取纵向追踪标识（cycle_id/version 透传） */
 function buildTraceMeta(body: Record<string, unknown>): Record<string, unknown> {
   const meta: Record<string, unknown> = {};
@@ -72,6 +85,11 @@ Deno.serve(async (req) => {
     }
     userId = auth.userId;
     const authHeader = req.headers.get('Authorization') ?? req.headers.get('authorization') ?? '';
+
+    // 示例数据只读守卫：在分发前统一拦截，不产生任何写库与台账记录
+    if (body.source === 'sample' && MUTATION_ACTIONS.has(action)) {
+      return err('示例数据不可用于写回', 4300, 400, req);
+    }
 
     let result: unknown;
     switch (action) {

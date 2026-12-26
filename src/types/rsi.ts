@@ -273,7 +273,12 @@ export const RSI_ERROR_CODES = {
   ROLLBACK_FAILED: 4104,
   PREREQUISITE_NOT_MET: 4105,
   POLICY_ISOLATION: 4201,
+  SAMPLE_READONLY: 4300,
   ANALYSIS_TIMEOUT: 5001,
 } as const;
 
 export type RsiErrorCode = (typeof RSI_ERROR_CODES)[keyof typeof RSI_ERROR_CODES];
+/** 变异类请求可选来源标记：source='sample' 时后端拒绝写回（SAMPLE_READONLY 4300） */
+export interface MutationSourceGuard {
+  source?: 'real' | 'sample';
+}

@@ -23,6 +23,7 @@ import { cn } from '@/lib/utils';
 import PlatformCredentialDialog, { storePlatformCredentials, loadStoredPlatformCredentials } from '@/components/common/PlatformCredentialDialog';
 import type { PlatformCredentials, PlatformMeta } from '@/components/common/PlatformCredentialDialog';
 import SmartAnalysisPanel from '@/components/rsi/SmartAnalysisPanel';
+import SampleBadge from '@/components/rsi/SampleBadge';
 import {
   DouyinIcon, TikTokIcon, XiaohongshuIcon,
   KuaishouIcon, BilibiliIcon,
@@ -43,6 +44,8 @@ interface AdPerformance {
   ctr: number;
   cvr: number;
   roas: number;
+  /** 示例数据标识：true 时参与演示展示，不受授权门禁置零、不参与真实统计与写回 */
+  isSample?: boolean;
 }
 
 const PLATFORM_LABELS: Record<string, string> = {
@@ -97,6 +100,7 @@ function buildDemoData(days: number): AdPerformance[] {
         ctr: +(clicks / impressions * 100).toFixed(2),
         cvr: +(conversions / clicks * 100).toFixed(2),
         roas: +(revenue / spend).toFixed(2),
+        isSample: true,
       });
     });
   }
@@ -112,6 +116,7 @@ export default function DataFeedbackPage() {
 
   const [data, setData] = useState<AdPerformance[]>([]);
   const [loading, setLoading] = useState(true);
+  const [isSampleMode, setIsSampleMode] = useState(false);
   const [range, setRange] = useState('14d');
   const [platform, setPlatform] = useState('all');
   const [authDialogKey, setAuthDialogKey] = useState<string | null>(null);
@@ -213,49 +218,61 @@ export default function DataFeedbackPage() {
     const days = range === '7d' ? 7 : range === '14d' ? 14 : 30;
     setLoading(true);
 
-    const since = new Date(Date.now() - days * 86400000).toISOString().slice(0,10);
-    let rows: AdPerformance[] | null = null;
+    try {
+      const since = new Date(Date.now() - days * 86400000).toISOString().slice(0,10);
+      let rows: AdPerformance[] | null = null;
 
-    if (user) {
-      let q = supabase.from('ad_performance').select('*').eq('user_id', user.id).gte('date', since).order('date');
-      if (platform !== 'all') q = q.eq('platform', platform);
-      const res = await q;
-      if (res.data && res.data.length > 0) {
-        rows = res.data as AdPerformance[];
-      }
-    }
-
-    const currentAuths = platformAuths;
-    const mapData = (rawList: AdPerformance[]) => {
-      return rawList.map(d => {
-        const isAuthorized = currentAuths[d.platform] === 'authorized';
-        if (!isAuthorized) {
-          return {
-            ...d,
-            impressions: 0,
-            clicks: 0,
-            conversions: 0,
-            spend: 0,
-            revenue: 0,
-            play_count: 0,
-            avg_watch_time: 0,
-            ctr: 0,
-            cvr: 0,
-            roas: 0,
-          };
+      if (user) {
+        let q = supabase.from('ad_performance').select('*').eq('user_id', user.id).gte('date', since).order('date');
+        if (platform !== 'all') q = q.eq('platform', platform);
+        const res = await q;
+        if (res.data && res.data.length > 0) {
+          rows = res.data as AdPerformance[];
         }
-        return d;
-      });
-    };
+      }
 
-    if (!rows || rows.length === 0) {
-      const demoRaw = buildDemoData(days);
-      const filtered = platform === 'all' ? demoRaw : demoRaw.filter(item => item.platform === platform);
-      setData(mapData(filtered));
-    } else {
-      setData(mapData(rows));
+      const currentAuths = platformAuths;
+      const mapData = (rawList: AdPerformance[]) => {
+        return rawList.map(d => {
+          // 示例数据不受平台授权门禁置零（5.8-3/5.8-5、6.9-5）
+          if (d.isSample) return d;
+          const isAuthorized = currentAuths[d.platform] === 'authorized';
+          if (!isAuthorized) {
+            return {
+              ...d,
+              impressions: 0,
+              clicks: 0,
+              conversions: 0,
+              spend: 0,
+              revenue: 0,
+              play_count: 0,
+              avg_watch_time: 0,
+              ctr: 0,
+              cvr: 0,
+              roas: 0,
+            };
+          }
+          return d;
+        });
+      };
+
+      if (!rows || rows.length === 0) {
+        const demoRaw = buildDemoData(days);
+        const filtered = platform === 'all' ? demoRaw : demoRaw.filter(item => item.platform === platform);
+        setData(mapData(filtered));
+        setIsSampleMode(true);
+      } else {
+        setData(mapData(rows));
+        setIsSampleMode(false);
+      }
+    } catch {
+      // 示例加载失败降级为空态，不阻断页面（5.8.3-1）
+      toast.error('示例数据加载失败，请重试');
+      setData([]);
+      setIsSampleMode(false);
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   }, [user, range, platform, platformAuths]);
 
   useEffect(() => { loadData(); }, [loadData]);
@@ -289,6 +306,7 @@ export default function DataFeedbackPage() {
         <div>
           <h1 className="text-xl md:text-2xl font-bold flex items-center gap-2">
             <BarChart3 className="w-5 h-5 text-primary" />多平台分析
+            {isSampleMode && <SampleBadge />}
           </h1>
           <p className="text-sm text-muted-foreground mt-0.5">广告投放效果全链路追踪 · 转化漏斗与 ROAS 洞察</p>
         </div>
@@ -358,14 +376,18 @@ export default function DataFeedbackPage() {
       {/* 数据流状态条 */}
       <div className={cn(
         "rounded-xl border p-3 flex items-center justify-between gap-3 text-xs flex-wrap",
-        (!Object.values(platformAuths).some(v => v === 'authorized')) ? "border-destructive/30 bg-destructive/5 text-destructive" : "border-emerald-500/30 bg-emerald-500/5 text-emerald-600 dark:text-emerald-400"
+        isSampleMode
+          ? "border-info/30 bg-info/5 text-info"
+          : (!Object.values(platformAuths).some(v => v === 'authorized') ? "border-destructive/30 bg-destructive/5 text-destructive" : "border-emerald-500/30 bg-emerald-500/5 text-emerald-600 dark:text-emerald-400")
       )}>
         <div className="flex items-center gap-2">
           <Zap className="w-4 h-4 shrink-0" />
           <span>
-            {!Object.values(platformAuths).some(v => v === 'authorized')
-              ? "暂未连接任何渠道数据流，当前图表已置零。请点击右上角「账号授权」开启主流媒体接口。"
-              : "已接入主流媒体多维度投放数据流（曝光、转化、ROI 实时同步计算中）。"
+            {isSampleMode
+              ? "当前为示例数据展示，未接入真实渠道；授权后将自动切换真实数据，示例数据不参与真实统计与写回。"
+              : !Object.values(platformAuths).some(v => v === 'authorized')
+                ? "暂未连接任何渠道数据流，当前图表已置零。请点击右上角「账号授权」开启主流媒体接口。"
+                : "已接入主流媒体多维度投放数据流（曝光、转化、ROI 实时同步计算中）。"
             }
           </span>
         </div>
@@ -489,6 +511,7 @@ export default function DataFeedbackPage() {
         platformAuths={platformAuths}
         range={range}
         projectId={projectId}
+        sampleMode={isSampleMode}
         onOpenAuth={openAuthDialog}
       />
 

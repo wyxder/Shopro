@@ -2,7 +2,7 @@
  * 多平台分析页「智能数据分析」面板
  * 触发视频数据智能分析并展示 KPI / 趋势异常 / 数据质量标记 / 决策建议
  */
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Info, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -13,7 +13,9 @@ import {
   analyzeVideoData, getAnalysisReport, listSuggestions, submitSuggestionFeedback,
 } from '@/api/rsi';
 import type { AnalysisReport, DecisionSuggestion, Platform, SuggestionFeedback } from '@/types/rsi';
+import { getAnalysisReportSample, getDecisionSuggestionsSample } from '@/lib/sample-data/analysisSample';
 import DecisionSuggestionCard from './DecisionSuggestionCard';
+import SampleBadge from './SampleBadge';
 
 const PLATFORM_LABELS: Record<string, string> = {
   douyin: '抖音', tiktok: 'TikTok', xiaohongshu: '小红书', kuaishou: '快手', bilibili: 'B站',
@@ -23,6 +25,8 @@ interface SmartAnalysisPanelProps {
   platformAuths: Record<string, 'pending' | 'authorized'>;
   range: string;
   projectId?: string | null;
+  /** 示例数据模式：跳过授权校验，直接展示示例报告与建议（只读演示） */
+  sampleMode?: boolean;
   onOpenAuth?: () => void;
 }
 
@@ -30,6 +34,7 @@ export default function SmartAnalysisPanel({
   platformAuths,
   range,
   projectId,
+  sampleMode = false,
   onOpenAuth,
 }: SmartAnalysisPanelProps) {
   const [report, setReport] = useState<AnalysisReport | null>(null);
@@ -51,7 +56,22 @@ export default function SmartAnalysisPanel({
     return { from: from.toISOString().slice(0, 10), to: to.toISOString().slice(0, 10) };
   }, [range]);
 
+  // 示例模式：进入面板即展示示例报告与建议（无需手动触发、无需授权，5.8-6）
+  useEffect(() => {
+    if (!sampleMode) return;
+    setReport(getAnalysisReportSample(windowDates.from, windowDates.to));
+    setSuggestions(getDecisionSuggestionsSample());
+  }, [sampleMode, windowDates]);
+
   const handleAnalyze = useCallback(async () => {
+    // 示例模式：无需真实授权，直接注入示例报告与决策建议
+    if (sampleMode) {
+      setAnalyzing(true);
+      setReport(getAnalysisReportSample(windowDates.from, windowDates.to));
+      setSuggestions(getDecisionSuggestionsSample());
+      setAnalyzing(false);
+      return;
+    }
     if (authorizedPlatforms.length === 0) {
       toast.error('请先完成至少一个平台的账号授权');
       onOpenAuth?.();
@@ -83,9 +103,15 @@ export default function SmartAnalysisPanel({
     } finally {
       setAnalyzing(false);
     }
-  }, [authorizedPlatforms, windowDates, projectId, onOpenAuth]);
+  }, [sampleMode, authorizedPlatforms, windowDates, projectId, onOpenAuth]);
 
   const handleFeedback = useCallback(async (id: string, feedback: SuggestionFeedback) => {
+    // 示例模式：反馈仅本地演示，不落库（5.8-13）
+    if (sampleMode) {
+      setSuggestions(prev => prev.map(s => (s.id === id ? { ...s, feedback } : s)));
+      toast.info('示例反馈（演示，不落库）');
+      return;
+    }
     setFeedbackBusy(true);
     try {
       const res = await submitSuggestionFeedback(id, feedback);
@@ -98,7 +124,7 @@ export default function SmartAnalysisPanel({
     } finally {
       setFeedbackBusy(false);
     }
-  }, []);
+  }, [sampleMode]);
 
   return (
     <Card>
@@ -108,6 +134,7 @@ export default function SmartAnalysisPanel({
             <Sparkles className="w-4 h-4 text-primary shrink-0" />
             <CardTitle className="text-sm">智能数据分析</CardTitle>
             <Badge variant="outline" className="text-[10px] shrink-0">AI 诊断</Badge>
+            {sampleMode && <SampleBadge />}
           </div>
           <Button
             size="sm"
@@ -121,7 +148,7 @@ export default function SmartAnalysisPanel({
         </div>
       </CardHeader>
       <CardContent className="space-y-3">
-        {authorizedPlatforms.length === 0 && (
+        {authorizedPlatforms.length === 0 && !sampleMode && (
           <div className="rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0" />
             <span>暂未连接任何渠道数据流，请先完成至少一个平台的账号授权后再进行智能分析。</span>
@@ -131,9 +158,12 @@ export default function SmartAnalysisPanel({
           </div>
         )}
 
-        {!report && authorizedPlatforms.length > 0 && (
+        {!report && (authorizedPlatforms.length > 0 || sampleMode) && (
           <p className="text-xs text-muted-foreground">
-            已授权渠道：{authorizedPlatforms.map(p => PLATFORM_LABELS[p] ?? p).join('、')} · 统计窗口 {windowDates.from} ~ {windowDates.to}
+            {sampleMode
+              ? '示例数据 · 演示（不参与真实统计与写回），点击「开始智能分析」查看示例诊断与建议'
+              : `已授权渠道：${authorizedPlatforms.map(p => PLATFORM_LABELS[p] ?? p).join('、')}`
+            } · 统计窗口 {windowDates.from} ~ {windowDates.to}
           </p>
         )}
 

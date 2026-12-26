@@ -399,11 +399,11 @@ function SidebarContent({ onNavClick }: { onNavClick?: () => void }) {
               {group.items.map((item) => (
                 <NavItem key={item.path} {...item} active={isActive(item.path)} onClick={onNavClick} />
               ))}
-              {/* 在「作品管理」后插入 AI工具箱 二级菜单 */}
+              {/* 「跨平台导出」后紧接「多平台分析」，AI工具箱置于其后 */}
               {group.label === '主要功能' && (
                 <>
-                  <AIToolboxNavItem onNavClick={onNavClick} />
                   <MultiPlatformNavItem onNavClick={onNavClick} />
+                  <AIToolboxNavItem onNavClick={onNavClick} />
                 </>
               )}
             </div>

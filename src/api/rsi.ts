@@ -63,8 +63,13 @@ export function listSuggestions(jobId: string): Promise<ApiResponse<DecisionSugg
 export function submitSuggestionFeedback(
   suggestionId: string,
   feedback: SuggestionFeedback,
+  source?: 'real' | 'sample',
 ): Promise<ApiResponse<null>> {
-  return invokeRsi<null>('submit_suggestion_feedback', { suggestionId, feedback });
+  return invokeRsi<null>('submit_suggestion_feedback', {
+    suggestionId,
+    feedback,
+    ...(source ? { source } : {}),
+  });
 }
 
 // ─── RSI 闭环总控 ───────────────────────────────────────────────────────────

@@ -22,6 +22,7 @@ import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import PlatformCredentialDialog, { storePlatformCredentials, loadStoredPlatformCredentials } from '@/components/common/PlatformCredentialDialog';
 import type { PlatformCredentials, PlatformMeta } from '@/components/common/PlatformCredentialDialog';
+import SmartAnalysisPanel from '@/components/rsi/SmartAnalysisPanel';
 import {
   DouyinIcon, TikTokIcon, XiaohongshuIcon,
   KuaishouIcon, BilibiliIcon,
@@ -482,6 +483,14 @@ export default function DataFeedbackPage() {
           </CardContent>
         </Card>
       </div>
+
+      {/* 智能数据分析与决策建议 */}
+      <SmartAnalysisPanel
+        platformAuths={platformAuths}
+        range={range}
+        projectId={projectId}
+        onOpenAuth={openAuthDialog}
+      />
 
       {/* 平台授权状态横条 */}
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 bg-muted/10 border border-border/50 rounded-2xl p-3">

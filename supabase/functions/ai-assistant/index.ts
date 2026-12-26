@@ -325,6 +325,7 @@ async function recordModelCall(
   params: {
     userId?: string; action: string; provider?: string; model?: string;
     status: string; latencyMs: number; creditsCost: number; cacheKey?: string; errorMsg?: string;
+    meta?: Record<string, unknown>;
   },
 ): Promise<void> {
   try {
@@ -338,6 +339,7 @@ async function recordModelCall(
       p_credits_cost: params.creditsCost,
       p_cache_key: params.cacheKey ?? null,
       p_error_msg: params.errorMsg ?? null,
+      p_meta: params.meta ?? {},
     });
   } catch { /* 台账写入失败不影响主流程 */ }
 }
@@ -504,6 +506,12 @@ Deno.serve(async (req) => {
           return err('退款操作需要登录授权，请携带有效的 Authorization 令牌', 4010, 401);
         }
         result = await refundGenerationCreditsAction(body, userId, supabase); break;
+      // ─── RSI 自进化编排内部推理（经统一网关，限流/台账复用）────────────
+      case 'rsi_llm':
+        if (!userId) {
+          return err('该能力需要登录授权，请携带有效的 Authorization 令牌', 4010, 401);
+        }
+        result = await rsiLlm(body); break;
       default:
         return err(`未知操作: ${action}`, 1002);
     }
@@ -513,13 +521,20 @@ Deno.serve(async (req) => {
       await setCachedResponse(supabase, cacheKey, action, result);
     }
 
-    await recordModelCall(supabase, { userId, action, status: 'success', latencyMs: Date.now() - start, creditsCost: billedCost, cacheKey: cacheKey || undefined });
+    await recordModelCall(supabase, {
+      userId, action, status: 'success', latencyMs: Date.now() - start,
+      creditsCost: billedCost, cacheKey: cacheKey || undefined,
+      meta: (body.meta as Record<string, unknown>) ?? undefined,
+    });
     return ok(result);
   } catch (e) {
     const msg = e instanceof Error ? e.message : '服务内部错误';
     console.error(`[ai-assistant][${action}]`, msg);
-    await logError(supabase, action, msg, userId || undefined);
-    await recordModelCall(supabase, { userId, action, status: 'error', latencyMs: Date.now() - start, creditsCost: 0, errorMsg: msg });
+    await logError(supabase, action, msg, userId || undefined, body.meta as Record<string, unknown> | undefined);
+    await recordModelCall(supabase, {
+      userId, action, status: 'error', latencyMs: Date.now() - start, creditsCost: 0, errorMsg: msg,
+      meta: (body.meta as Record<string, unknown>) ?? undefined,
+    });
     return err(msg, 5000, 500);
   }
 });
@@ -527,6 +542,17 @@ Deno.serve(async (req) => {
 // ────────────────────────────────────────────────────────────────────────────
 // action 实现
 // ────────────────────────────────────────────────────────────────────────────
+
+// RSI 自进化编排的通用推理入口：统一复用限流/审核/台账，仅服务已登录用户
+async function rsiLlm(body: Record<string, unknown>) {
+  const prompt = typeof body.prompt === 'string' ? body.prompt : '';
+  const systemPrompt = typeof body.systemPrompt === 'string' ? body.systemPrompt : undefined;
+  if (!prompt.trim()) throw new Error('缺少 prompt');
+  if (prompt.length > 12000) throw new Error('prompt 超出长度限制');
+  const content = await callLLM([{ role: 'user', content: prompt }], systemPrompt);
+  return { content };
+}
+
 async function extractUrlSellingPoints(body: Record<string, string>) {
   const { url } = body;
   if (!url) throw new Error('Missing URL');

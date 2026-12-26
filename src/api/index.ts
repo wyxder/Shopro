@@ -5,3 +5,4 @@ export * from './client';
 export * from './video';
 export * from './products';
 export * from './credits';
+export * from './rsi';

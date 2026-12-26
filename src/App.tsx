@@ -57,6 +57,7 @@ const NotificationsPage = lazy(() => import("@/pages/NotificationsPage"));
 const MaterialsPage = lazy(() => import("@/pages/MaterialsPage"));
 const PublishPage = lazy(() => import("@/pages/PublishPage"));
 const DataDashboardPage = lazy(() => import("@/pages/DataDashboardPage"));
+const RsiEvolutionPage = lazy(() => import("@/pages/RsiEvolutionPage"));
 
 import { supabase, isSupabaseConfigured } from "@/db/supabase";
 import PlanGate from "@/components/PlanGate";
@@ -260,6 +261,7 @@ function AppRoutes() {
                   <Route path="/team" element={<TeamSpacePage />} />
                   <Route path="/open-api" element={<OpenAPIPage />} />
                   <Route path="/data-feedback" element={<DataFeedbackPage />} />
+                  <Route path="/rsi-evolution" element={<RsiEvolutionPage />} />
                   <Route path="/trending-patterns" element={<TrendingPatternsPage />} />
                   <Route path="/personalize" element={<PersonalizePage />} />
                   <Route path="/batch-create" element={<PlanGate requiredPlan="pro" featureName="批量混剪与脚本矩阵"><BatchCreatePage /></PlanGate>} />

@@ -64,7 +64,7 @@ const navGroups = [
       { path: '/works', label: '作品素材', icon: FolderOpen },
       // AI工具箱通过 AIToolboxNavItem 单独渲染
       { path: '/export-formats', label: '跨平台导出', icon: Layers },
-      { path: '/data-feedback', label: '多平台分析', icon: Share2 },
+      // 多平台分析通过 MultiPlatformNavItem 单独渲染（含 RSI 自进化二级菜单）
     ],
   },
   {
@@ -280,6 +280,62 @@ function AIToolboxNavItem({ onNavClick }: { onNavClick?: () => void }) {
   );
 }
 
+// 多平台分析二级菜单条目
+const MULTI_PLATFORM_ITEMS = [
+  { label: '数据分析', path: '/data-feedback', badge: '分析', badgeColor: '#3b82f6', desc: '多平台投放效果追踪与洞察' },
+  { label: 'RSI 自进化', path: '/rsi-evolution', badge: 'NEW', badgeColor: '#8b5cf6', desc: '评测驱动自进化闭环' },
+];
+
+// 多平台分析二级子菜单导航项（参照 AI 工具箱模式）
+function MultiPlatformNavItem({ onNavClick }: { onNavClick?: () => void }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [open, setOpen] = useState(
+    location.pathname.startsWith('/data-feedback') || location.pathname.startsWith('/rsi-evolution'),
+  );
+  const isActive = location.pathname.startsWith('/data-feedback') || location.pathname.startsWith('/rsi-evolution');
+
+  return (
+    <div>
+      {/* 主按钮 */}
+      <button
+        onClick={() => setOpen(v => !v)}
+        className={cn(
+          'w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-all duration-150 group',
+          isActive
+            ? 'bg-sidebar-accent text-sidebar-accent-foreground'
+            : 'text-sidebar-foreground/70 hover:bg-sidebar-accent/60 hover:text-sidebar-foreground',
+        )}
+      >
+        <Share2 className={cn('w-4 h-4 shrink-0 transition-colors', isActive ? 'text-primary' : 'text-sidebar-foreground/50 group-hover:text-sidebar-foreground')} />
+        <span className="flex-1 text-left">多平台分析</span>
+        <ChevronDown className={cn('w-3.5 h-3.5 shrink-0 text-sidebar-foreground/40 transition-transform duration-200', open && 'rotate-180')} />
+      </button>
+
+      {/* 二级子菜单 */}
+      {open && (
+        <div className="ml-3 mt-0.5 border-l border-sidebar-border/50 pl-5 space-y-0.5 pb-1">
+          {MULTI_PLATFORM_ITEMS.map((item) => (
+            <button
+              key={item.label}
+              onClick={() => { navigate(item.path); onNavClick?.(); }}
+              className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-xs text-sidebar-foreground/60 hover:text-sidebar-foreground hover:bg-sidebar-accent/50 transition-all duration-100 group text-left"
+            >
+              <span className="truncate">{item.label}</span>
+              <span
+                className="shrink-0 text-[9px] font-bold px-1.5 py-0.5 rounded-full leading-none"
+                style={{ background: `${item.badgeColor}22`, color: item.badgeColor, border: `1px solid ${item.badgeColor}44` }}
+              >
+                {item.badge}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function NavItem({ path, label, icon: Icon, active, onClick }: {
   path: string; label: string; icon: typeof LayoutDashboard; active: boolean; onClick?: () => void;
 }) {
@@ -345,7 +401,10 @@ function SidebarContent({ onNavClick }: { onNavClick?: () => void }) {
               ))}
               {/* 在「作品管理」后插入 AI工具箱 二级菜单 */}
               {group.label === '主要功能' && (
-                <AIToolboxNavItem onNavClick={onNavClick} />
+                <>
+                  <AIToolboxNavItem onNavClick={onNavClick} />
+                  <MultiPlatformNavItem onNavClick={onNavClick} />
+                </>
               )}
             </div>
           </div>

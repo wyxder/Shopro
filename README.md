@@ -58,12 +58,12 @@
 
 | 分类 | 技术/服务 | 说明 | 项目中的作用 |
 |---|---|---|---|
-| 云服务 BaaS | Supabase | Auth、DB、Storage、Edge Functions (22个微函数) | 商家端全栈后端云服务托管 |
+| 云服务 BaaS | Supabase | Auth、DB、Storage、Edge Functions (23个微函数) | 商家端全栈后端云服务托管 |
 | 厂商后端标准 | Spring Boot | 3.x REST Server | 厂商后台 REST API (`/api/admin/**`) 生产接入标准 |
-| 数据库 | PostgreSQL | 由 Supabase 托管，29 个增量迁移脚本 | RLS 物理数据隔离，pgvector 向量模糊搜索 |
+| 数据库 | PostgreSQL | 由 Supabase 托管，34 个增量迁移脚本 | RLS 物理数据隔离，pgvector 向量模糊搜索 |
 | 兑换码核销 | coupons + SECURITY DEFINER RPC | `00028` 建表与核销函数、`00029` 补充 50 面积券 | 事务内完成校验、计数与入账，客户端零写权限 |
 | 账户认证 | Supabase Auth / JWT | 邮箱/手机验证码登录与 JWT 会话 | 商家端与厂商后台 RBAC 权限校验与 Token 刷新 |
-| 边缘计算 | Supabase Edge Functions | Deno 运行时 (22 个微服务) | AI 编排、双轨支付闭环、竞品抓取、团队协作接口 |
+| 边缘计算 | Supabase Edge Functions | Deno 运行时 (23 个微服务) | AI 编排、双轨支付闭环、竞品抓取、团队协作接口 |
 | 实时流式 | SSE + eventsource-parser | 前端 `src/lib/sse.ts` 封装 | 实现打字机流式（SSE）文本响应解析 |
 | 积分流水 | 原子扣费 RPC + `credit_logs` | `supabase/schema.sql` + `useCredits.ts` | 真实扣减积分余额、排他锁防并发扣费、全站广播审计 |
 | 支付体系 | 支付宝 AI 付 + 微信支付 | 网站支付 / WAP / Webhook 回调验签 | 完整的商业充值与履约保障，公私钥签名与回调验签 |
@@ -217,7 +217,7 @@ Shopro AI/
 │   ├── check.sh                    #    规则扫描入口
 │   └── testBuild.sh                #    构建自检脚本
 ├── supabase/
-│   ├── functions/                  # ⚡ 22 个 Deno 边缘函数微服务
+│   ├── functions/                  # ⚡ 23 个 Deno 边缘函数微服务
 │   │   ├── ai-assistant/          # 统一 AI 网关，内置 LLM 编排与模型路由
 │   │   ├── deepseek-v4-pro/       # DeepSeek V4 文本生成代理 (带 API Fallback)
 │   │   ├── glm-5-3-flash/         # GLM 5.3 Flash 极速文本代理
@@ -231,6 +231,7 @@ Shopro AI/
 │   │   ├── create-payment-order/  # 微信支付订单创建与二维码
 │   │   ├── wechat-payment-webhook/# 微信支付成功回调验签
 │   │   ├── phase3-assistant/      # 竞品抓取、直播分析、团队、APIKey、发布管理
+│   │   ├── rsi-agent/             # 智能数据分析与 RSI 自进化闭环编排（分析/归因/提案/回归/写回/技能）
 │   │   ├── kling-video-create/    # 可灵视频任务创建
 │   │   ├── kling-video-query/     # 可灵视频任务查询
 │   │   ├── minimax-chat/          # MiniMax 接口代理
@@ -241,7 +242,7 @@ Shopro AI/
 │   │   ├── wenxin-text-generation/# 百度文心代理 Edge Function
 │   │   ├── setup-demo/            # 演示数据初始化种子数据
 │   │   └── _shared/               # 共享安全鉴权、密钥校验与错误处理中间件
-│   ├── migrations/                # 🗄️ 29 个 PostgreSQL 迁移（RLS、原子扣费 RPC、防薅锁、兑换码核销、支付回调）
+│   ├── migrations/                # 🗄️ 34 个 PostgreSQL 迁移（RLS、原子扣费 RPC、防薅锁、兑换码核销、支付回调）
 │   └── schema.sql                 # 全量生产表结构、视图、触发器与 RPC 基线
 ```
 
@@ -515,6 +516,21 @@ docker compose -f docker-compose.mcp.yml up     # 或容器化 HTTP/SSE 模式�
 | `content_moderation` | 内容安全审核 | `text` | `{ safe: boolean, flags[] }` |
 | `retry_video_job` | 失败视频任务重试 | `project_id`, `user_id` | `{ success: boolean }` |
 | `generate_video` | 视频生成任务提交（Seedance） | `project_id`, `prompt`, `materials[]` | `{ success, request_id }` |
+| `rsi_llm` | RSI 自进化内部通用推理（统一限流/台账） | `prompt`, `systemPrompt`, `meta` | `{ content: string }` |
+
+### 🧬`rsi-agent` — 智能数据分析与 RSI 自进化闭环
+
+> **端点**：`POST /functions/v1/rsi-agent`（需 `Authorization: Bearer <JWT>`）
+> **请求格式**：`{ "action": "<action>", ...params }`
+> **完整 action 清单、错误码与运维手册**：见 [`docs/RSI_AGENT.md`](./docs/RSI_AGENT.md)
+
+| Action 分类 | 核心 actions |
+|---|---|
+| 智能分析 | `analyze_video_data` / `get_analysis_report` / `list_suggestions` / `submit_suggestion_feedback` |
+| 闭环总控 | `list_cycles` / `create_cycle` / `run_attribution` / `create_proposal` / `start_shadow_regression` / `approve_writeback` / `rollback_writeback` |
+| L1 MAPL | `infer_policies` / `list_policies` / `confirm_policy` / `submit_policy_for_approval` / `approve_policy` / `rollback_policy` |
+| L2 PLRM | `list_evidence` / `get_reward_model` / `list_adapters` / `toggle_adapter` / `clear_my_preferences` |
+| L3 ARSE | `distill_skills` / `verify_skill` / `list_skills` / `offline_skill` / `rollback_skill` |
 
 ### 📺`seedance` — Seedance 2.0 视频生成
 
@@ -651,7 +667,7 @@ docker compose -f docker-compose.mcp.yml up     # 或容器化 HTTP/SSE 模式�
 |---|---|---|---|
 | TC-D1 | 线上首页可访问性 | GET https://f.playe.top 返回 200，标题正常渲染 | ✅ |
 | TC-D2 | AI 网关代理重写 | glm/siliconflow/tokendance/openai-next/dxkp 五组 rewrites 线上生效 | ✅ |
-| TC-D3 | 数据库迁移与 RLS | 29 个迁移 + schema.sql 链路完整；FOR ALL 策略陷阱已显式清理 | ✅ |
+| TC-D3 | 数据库迁移与 RLS | 34 个迁移 + schema.sql 链路完整；FOR ALL 策略陷阱已显式清理 | ✅ |
 | TC-D4 | 弹窗前台可见性 | 自定义模型弹窗 Portal 顶层化，动画冻结场景下仍可见 | ✅ |
 | TC-D5 | 移动端触屏交互 | 修复 3D 变换与 select-none 导致点击失效；底部 Tab + 抽屉全导航可用 | ✅ |
 | TC-D6 | 视频编辑器播放流畅度 | rAF + video 原生时钟驱动，60FPS 游标渲染，卡顿回归通过 | ✅ |
@@ -677,7 +693,7 @@ docker compose -f docker-compose.mcp.yml up     # 或容器化 HTTP/SSE 模式�
 | 阶段 | 码道承担的工作 | 代表产物 | 可核验方式 |
 |---|---|---|---|
 | 环境搭建 | 工程初始化、配置生成、规范落地 | `package.json`、`vite.config.ts`、`tsconfig.*`、`.rules/`、`.codeartsdoer/` | `pnpm install && pnpm dev` |
-| 功能生成 | 页面/组件/Edge Function/SQL 生成与契约补齐 | `src/pages`（43）、`src/components`（74）、`supabase/functions`（22 + `_shared`）、`migrations`（29） | 对照提交历史与页面清单 |
+| 功能生成 | 页面/组件/Edge Function/SQL 生成与契约补齐 | `src/pages`（44）、`src/components`（74）、`supabase/functions`（23 + `_shared`）、`migrations`（34） | 对照提交历史与页面清单 |
 | 调试排错 | 报错定位、探针脚本、修复与回归 | `scratch/`（17 个探针）、`docs/codearts/04-调试排错记录.md` | 按记录中的 commit 复现 |
 | 文档产出 | README、架构说明、测试用例、开发规范 | `README.md`、`docs/doc/TEST_CASES.md`、`docs/技术开发规范.md` | 按首次提交时间追溯 |
 | 质量整改 | 评分分析、密钥治理、口径统一、契约测试与 CI | `区域赛评分.md`、`b50de9c`、`35101de`、`scripts/contracts.mjs` | `pnpm test`（9 项契约自检） |
@@ -713,7 +729,7 @@ docker compose -f docker-compose.mcp.yml up     # 或容器化 HTTP/SSE 模式�
 
 ###  项目总结
 
-Shopro AI 是一个**已完成商业闭环验证的全栈 AIGC 实战项目**：43 个页面的商家创作端与 Vue 运营中台双端并行，22 个 Edge Functions 承载真实 AI 编排与支付链路，积分体系从「注册赠分 → 前置拦截 → 原子扣费 → 失败退款 → 充值/兑换入账」全链路可审计，AI 能力全部为真实第三方模型调用（`scratch/` 17 个探针脚本可复验），并已部署于 <https://f.playe.top> 对外可用。
+Shopro AI 是一个**已完成商业闭环验证的全栈 AIGC 实战项目**：44 个页面的商家创作端与 Vue 运营中台双端并行，23 个 Edge Functions 承载真实 AI 编排与支付链路，积分体系从「注册赠分 → 前置拦截 → 原子扣费 → 失败退款 → 充值/兑换入账」全链路可审计，AI 能力全部为真实第三方模型调用（`scratch/` 17 个探针脚本可复验），并已部署于 <https://f.playe.top> 对外可用。
 
 **技术亮点**：
 - 🧠 CoT 四层营销脚本 + SSE 打字机流式 + pgvector RAG Few-shot 自进化

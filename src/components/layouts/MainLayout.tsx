@@ -14,7 +14,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import PaymentDialog from '@/components/common/PaymentDialog';
+import { createAlipayOrder, renderAndSubmitAlipayForm } from '@/api/alipay';
 import {
   LayoutDashboard, Video, FolderOpen, ImageIcon,
   Menu, ChevronRight, Sparkles, ShoppingBag,
@@ -561,8 +561,7 @@ function CreditsDetailModal({ open, onOpenChange }: { open: boolean; onOpenChang
   const [logs, setLogs] = useState<CreditLog[]>([]);
   const [loadingLogs, setLoadingLogs] = useState(false);
 
-  const [payDialogOpen, setPayDialogOpen] = useState(false);
-  const [payPkg, setPayPkg] = useState({ name: '', price: '', credits: '', planId: '' });
+  const [payingPlanId, setPayingPlanId] = useState('');
 
   // 充值套餐必须来自 plans 表 level<0 的加油包，服务端按 plan_id 定价才能成功下单与到账
   useEffect(() => {
@@ -657,14 +656,22 @@ function CreditsDetailModal({ open, onOpenChange }: { open: boolean; onOpenChang
     }
   };
 
-  const handlePay = (pkg: RechargePackage) => {
-    setPayPkg({
-      name: pkg.name,
-      price: String(pkg.price),
-      credits: String(pkg.credits + pkg.bonus),
-      planId: pkg.id,
-    });
-    setPayDialogOpen(true);
+  // 立即充值：直接创建支付宝订单并整页跳转官方收银台，不再经二次支付弹窗
+  const handlePay = async (pkg: RechargePackage) => {
+    if (payingPlanId) return;
+    if (!user?.id) { toast.error('请先登录后再充值'); return; }
+    setPayingPlanId(pkg.id);
+    const toastId = toast.loading(`正在创建支付宝订单（${pkg.name}）…`);
+    try {
+      const order = await createAlipayOrder(pkg.id);
+      toast.success(`订单 ${order.order_no} 已创建，正在跳转支付宝支付 ¥${order.amount}…`, { id: toastId });
+      renderAndSubmitAlipayForm(order.payment_html);
+    } catch (err) {
+      console.error('[CreditsDetailModal] 支付宝下单失败:', err);
+      toast.error('支付服务暂时不可用，请稍后重试', { id: toastId });
+    } finally {
+      setPayingPlanId('');
+    }
   };
 
   return (
@@ -774,10 +781,13 @@ function CreditsDetailModal({ open, onOpenChange }: { open: boolean; onOpenChang
                       </div>
                       <Button
                         size="sm"
-                        onClick={(e) => { e.stopPropagation(); handlePay(pkg); }}
+                        onClick={(e) => { e.stopPropagation(); void handlePay(pkg); }}
+                        disabled={Boolean(payingPlanId)}
                         className={cn('h-6 sm:h-7 text-[10px] sm:text-xs px-2.5 font-medium rounded-lg', selectedPkg === pkg.id ? 'bg-gradient-to-r from-pink-500 to-rose-500 text-white' : 'variant-outline text-zinc-300')}
                       >
-                        立即充值
+                        {payingPlanId === pkg.id ? (
+                          <><Loader2 className="w-3 h-3 animate-spin mr-1" />正在跳转…</>
+                        ) : '立即充值'}
                       </Button>
                     </div>
                   </div>
@@ -851,14 +861,6 @@ function CreditsDetailModal({ open, onOpenChange }: { open: boolean; onOpenChang
       </DialogContent>
     </Dialog>
 
-    <PaymentDialog
-      open={payDialogOpen}
-      onOpenChange={setPayDialogOpen}
-      pkgName={payPkg.name}
-      price={payPkg.price}
-      credits={payPkg.credits}
-      planId={payPkg.planId}
-    />
     </>
   );
 }

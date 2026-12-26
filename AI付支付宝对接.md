@@ -49,7 +49,7 @@ alipay-payment-notify (异步通知，notify_url 配置后生效)
 
 积分发放口径与微信渠道、`useCredits`/`creditGuard` 保持一致：套餐购买重置周期积分（`plan_purchase`）、加油包仅叠加（`booster_purchase`），写 `user_plans` + `credit_logs`（含 action/type/description/balance_after）。
 
-「积分管理与充值」弹窗（`MainLayout`）的充值档位已统一读取 `plans` 表 `level < 0` 的加油包，携带真实 `plan_id` 下单；支付成功后由 `finalizePaidOrder` 按 `booster_purchase` 叠加积分并写入 `credit_logs`，`credits_after`/`balance_after` 同步记录。积分记录·收支明细仅展示真实 `credit_logs`（已移除演示流水），购买类流水按 `action` 显示「套餐开通 / 加油包购买」。
+「积分管理与充值」弹窗（`MainLayout`）的充值档位已统一读取 `plans` 表 `level < 0` 的加油包，携带真实 `plan_id` 下单；点击「立即充值」直接创建支付宝订单并整页跳转官方收银台，**已移除二次支付方式弹窗**；支付成功后由 `finalizePaidOrder` 按 `booster_purchase` 叠加积分并写入 `credit_logs`，`credits_after`/`balance_after` 同步记录。积分记录·收支明细仅展示真实 `credit_logs`（已移除演示流水），购买类流水按 `action` 显示「套餐开通 / 加油包购买」。
 
 ## 三、环境变量（Edge Function Secrets）
 

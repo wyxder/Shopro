@@ -39,7 +39,7 @@ export function getAnalysisReportSample(from: string, to: string): AnalysisRepor
     dataQuality: {
       incomplete: false,
       missingPlatforms: [],
-      note: '示例数据 · 演示（不参与真实统计、审计与写回）',
+      note: '示例数据 · 演示',
     },
     summary:
       '近 14 天五个平台整体 ROAS 3.42x，高于目标 2.8x；抖音 CTR 环比下降 18.6%，主要由素材开场吸引力不足导致；' +
@@ -48,15 +48,15 @@ export function getAnalysisReportSample(from: string, to: string): AnalysisRepor
     anomalies,
     sufficientData: true,
     metrics: {
-      impressions: 1286000,
-      clicks: 78000,
-      conversions: 2600,
-      spend: 86000,
-      revenue: 294000,
-      play_count: 1245000,
+      impressions: 98000,
+      clicks: 5200,
+      conversions: 168,
+      spend: 6800,
+      revenue: 23300,
+      play_count: 95000,
       avg_watch_time: 24.6,
-      ctr: 6.07,
-      cvr: 3.33,
+      ctr: 5.31,
+      cvr: 3.23,
       roas: 3.42,
     },
   };

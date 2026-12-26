@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { supabase } from '@/db/supabase';
 import { useAuth } from '@/contexts/AuthContext';
@@ -28,25 +28,10 @@ import {
   DouyinIcon, TikTokIcon, XiaohongshuIcon,
   KuaishouIcon, BilibiliIcon,
 } from '@/components/ui/platform-icons';
+import { buildAdPerformanceSample, type AdPerformanceSampleRecord } from '@/lib/sample-data/adPerformanceSample';
 
 // ─── 类型 ────────────────────────────────────────────────────────────────────
-interface AdPerformance {
-  id: string;
-  platform: string;
-  date: string;
-  impressions: number;
-  clicks: number;
-  conversions: number;
-  spend: number;
-  revenue: number;
-  play_count: number;
-  avg_watch_time: number;
-  ctr: number;
-  cvr: number;
-  roas: number;
-  /** 示例数据标识：true 时参与演示展示，不受授权门禁置零、不参与真实统计与写回 */
-  isSample?: boolean;
-}
+type AdPerformance = AdPerformanceSampleRecord;
 
 const PLATFORM_LABELS: Record<string, string> = {
   douyin: '抖音', tiktok: 'TikTok', xiaohongshu: '小红书', kuaishou: '快手', bilibili: 'B站',
@@ -73,39 +58,6 @@ function Trend({ val, prev }: { val: number; prev: number }) {
   );
 }
 
-// 生成高保真投放数据流
-function buildDemoData(days: number): AdPerformance[] {
-  const platforms = ['douyin', 'tiktok', 'xiaohongshu', 'kuaishou', 'bilibili'];
-  const list: AdPerformance[] = [];
-  for (let dIndex = 0; dIndex < days; dIndex++) {
-    const d = new Date(); d.setDate(d.getDate() - (days - 1 - dIndex));
-    const dateStr = d.toISOString().slice(0, 10);
-    platforms.forEach((platform) => {
-      const impressions = 8000 + Math.floor(Math.random() * 12000);
-      const clicks = Math.floor(impressions * (0.045 + Math.random() * 0.055));
-      const conversions = Math.max(8, Math.floor(clicks * (0.035 + Math.random() * 0.045)));
-      const spend = +(240 + Math.random() * 600).toFixed(2);
-      const revenue = +(spend * (2.2 + Math.random() * 1.8)).toFixed(2);
-      list.push({
-        id: `demo_${dIndex}_${platform}`,
-        platform,
-        date: dateStr,
-        impressions,
-        clicks,
-        conversions,
-        spend,
-        revenue,
-        play_count: impressions,
-        avg_watch_time: +(16 + Math.random() * 18).toFixed(1),
-        ctr: +(clicks / impressions * 100).toFixed(2),
-        cvr: +(conversions / clicks * 100).toFixed(2),
-        roas: +(revenue / spend).toFixed(2),
-        isSample: true,
-      });
-    });
-  }
-  return list;
-}
 
 // ─── 主页面 ──────────────────────────────────────────────────────────────────
 export default function DataFeedbackPage() {
@@ -257,7 +209,7 @@ export default function DataFeedbackPage() {
       };
 
       if (!rows || rows.length === 0) {
-        const demoRaw = buildDemoData(days);
+        const demoRaw = buildAdPerformanceSample(days);
         const filtered = platform === 'all' ? demoRaw : demoRaw.filter(item => item.platform === platform);
         setData(mapData(filtered));
         setIsSampleMode(true);
@@ -287,17 +239,29 @@ export default function DataFeedbackPage() {
   const avgCVR           = data.length ? +(data.reduce((a, d) => a + +d.cvr, 0) / data.length).toFixed(2) : 0;
   const avgROAS          = data.length ? +(data.reduce((a, d) => a + +d.roas, 0) / data.length).toFixed(2) : 0;
 
-  // 趋势图
-  const trendData = data.map(d => ({
-    date: d.date.slice(5),
-    曝光量: d.impressions,
-    点击量: d.clicks,
-    转化量: d.conversions,
-    消耗: +d.spend,
-    营收: +d.revenue,
-    CTR: +d.ctr,
-    ROAS: +d.roas,
-  }));
+  // 趋势图：按日期聚合多平台数据，避免同日重复点位
+  const trendData = useMemo(() => {
+    const byDate = new Map<string, {
+      date: string; 曝光量: number; 点击量: number; 转化量: number; 消耗: number; 营收: number;
+    }>();
+    data.forEach(d => {
+      const key = d.date.slice(5);
+      const item = byDate.get(key) ?? { date: key, 曝光量: 0, 点击量: 0, 转化量: 0, 消耗: 0, 营收: 0 };
+      item.曝光量 += d.impressions;
+      item.点击量 += d.clicks;
+      item.转化量 += d.conversions;
+      item.消耗 += +d.spend;
+      item.营收 += +d.revenue;
+      byDate.set(key, item);
+    });
+    return Array.from(byDate.values()).map(item => ({
+      ...item,
+      消耗: +item.消耗.toFixed(2),
+      营收: +item.营收.toFixed(2),
+      CTR: item.曝光量 ? +(item.点击量 / item.曝光量 * 100).toFixed(2) : 0,
+      ROAS: item.消耗 ? +(item.营收 / item.消耗).toFixed(2) : 0,
+    }));
+  }, [data]);
 
   return (
     <div className="space-y-6 p-3 sm:p-4 md:p-6">
@@ -384,7 +348,7 @@ export default function DataFeedbackPage() {
           <Zap className="w-4 h-4 shrink-0" />
           <span>
             {isSampleMode
-              ? "当前为示例数据展示，未接入真实渠道；授权后将自动切换真实数据，示例数据不参与真实统计与写回。"
+              ? "当前为示例数据展示，未接入真实渠道；完成账号授权后将自动切换为真实数据。"
               : !Object.values(platformAuths).some(v => v === 'authorized')
                 ? "暂未连接任何渠道数据流，当前图表已置零。请点击右上角「账号授权」开启主流媒体接口。"
                 : "已接入主流媒体多维度投放数据流（曝光、转化、ROI 实时同步计算中）。"

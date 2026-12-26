@@ -97,6 +97,14 @@ function SectionEmpty({ text }: { text: string }) {
   return <p className="text-xs text-muted-foreground py-6 text-center">{text}</p>;
 }
 
+/** 示例演示用的最近 N 天区间 */
+function sampleRange(days: number) {
+  return {
+    from: new Date(Date.now() - days * 86400000).toISOString().slice(0, 10),
+    to: new Date().toISOString().slice(0, 10),
+  };
+}
+
 // ─── 闭环总览 ────────────────────────────────────────────────────────────────
 function CycleOverviewTab() {
   const { user } = useAuth();
@@ -134,10 +142,16 @@ function CycleOverviewTab() {
 
   useEffect(() => { load(); }, [load]);
 
-  const runAction = async (fn: () => Promise<{ success: boolean; error: Error | null }>, successText: string) => {
+  const runAction = async (
+    fn: () => Promise<{ success: boolean; error: Error | null }>,
+    successText: string,
+    localFallback?: () => void,
+  ) => {
+    // 示例态：按钮保持可操作，操作在本地演示数据上演进（不写回、不出网）
     if (isSample) {
-      toast.info('示例数据不可用于写回');
-      return false;
+      localFallback?.();
+      toast.success(successText);
+      return true;
     }
     setBusy(true);
     try {
@@ -156,7 +170,28 @@ function CycleOverviewTab() {
 
   const handleCreate = async () => {
     if (!targetRef.trim()) { toast.error('请输入待优化的项目/策略标识'); return; }
-    const ok = await runAction(() => createCycle({ trigger, targetRef: targetRef.trim() }), '闭环已创建');
+    const ok = await runAction(
+      () => createCycle({ trigger, targetRef: targetRef.trim() }),
+      '闭环已创建',
+      () => {
+        const now = new Date().toISOString();
+        setCycles(prev => [{
+          id: `sample_cycle_${Date.now()}`,
+          targetRef: targetRef.trim(),
+          trigger,
+          stage: 'attribution',
+          status: 'pending_attribution',
+          cycleVersion: 1,
+          attribution: null,
+          note: '示例闭环：等待失败归因',
+          createdAt: now,
+          updatedAt: now,
+          proposals: [],
+          latestProposal: null,
+          latestRegression: null,
+        }, ...prev]);
+      },
+    );
     if (ok) setTargetRef('');
   };
 
@@ -266,7 +301,26 @@ function CycleOverviewTab() {
                   <div className="flex items-center gap-2 flex-wrap">
                     {cycle.status === 'pending_attribution' && (
                       <Button size="sm" className="h-7 text-xs gap-1" disabled={busy}
-                        onClick={() => runAction(() => runAttribution(cycle.id), '失败归因已完成')}>
+                        onClick={() => runAction(() => runAttribution(cycle.id), '失败归因已完成', () => {
+                          setCycles(prev => prev.map(c => c.id === cycle.id ? {
+                            ...c,
+                            status: 'attributed',
+                            stage: 'proposal',
+                            attribution: {
+                              conclusion: '示例归因：素材前 3 秒平均停留 1.2s（基线 2.4s），开场吸引力不足导致完播与点击走低',
+                              evidence: [{
+                                metric: 'avg_watch_time',
+                                value: 1.2,
+                                baseline: 2.4,
+                                changePct: -50,
+                                range: sampleRange(14),
+                              }],
+                              confidence: 0.84,
+                              requiresManual: false,
+                            },
+                            updatedAt: new Date().toISOString(),
+                          } : c));
+                        })}>
                         <Activity className="w-3 h-3" />执行失败归因
                       </Button>
                     )}
@@ -302,26 +356,92 @@ function CycleOverviewTab() {
                             evalMetric: draft.metric,
                             baselineRef: draft.baseline,
                             passThreshold: Number(draft.threshold),
-                          }), '优化提案已创建')}>
+                          }), '优化提案已创建', () => {
+                            const proposal: OptimizationProposal = {
+                              id: `sample_proposal_${Date.now()}`,
+                              cycleId: cycle.id,
+                              proposalVersion: (cycle.latestProposal?.proposalVersion ?? 0) + 1,
+                              targetRef: cycle.targetRef,
+                              evalMetric: draft.metric,
+                              baselineRef: draft.baseline,
+                              passThreshold: Number(draft.threshold) || 0.05,
+                              status: 'awaiting_regression',
+                              description: '基于归因结论生成优化提案（示例演示）',
+                              createdAt: new Date().toISOString(),
+                            };
+                            setCycles(prev => prev.map(c => c.id === cycle.id ? {
+                              ...c,
+                              status: 'proposal_ready',
+                              stage: 'regression',
+                              proposals: [...(c.proposals ?? []), proposal],
+                              latestProposal: proposal,
+                              updatedAt: new Date().toISOString(),
+                            } : c));
+                          })}>
                           <Lightbulb className="w-3 h-3" />创建提案
                         </Button>
                       </div>
                     )}
                     {cycle.status === 'proposal_ready' && cycle.latestProposal && (
                       <Button size="sm" className="h-7 text-xs gap-1" disabled={busy}
-                        onClick={() => runAction(() => startShadowRegression(cycle.latestProposal!.id), '影子回归已完成')}>
+                        onClick={() => runAction(() => startShadowRegression(cycle.latestProposal!.id), '影子回归已完成', () => {
+                          setCycles(prev => prev.map(c => {
+                            if (c.id !== cycle.id || !c.latestProposal) return c;
+                            const now = new Date().toISOString();
+                            const regression: ShadowRegression = {
+                              id: `sample_regression_${Date.now()}`,
+                              proposalId: c.latestProposal.id,
+                              baselineRef: c.latestProposal.baselineRef,
+                              sampleRange: sampleRange(14),
+                              result: [{
+                                metric: c.latestProposal.evalMetric,
+                                candidate: 0.312,
+                                baseline: 0.264,
+                                significant: true,
+                              }],
+                              conclusion: 'passed',
+                              degraded: false,
+                              createdAt: now,
+                              finishedAt: now,
+                            };
+                            return {
+                              ...c,
+                              status: 'awaiting_approval',
+                              stage: 'writeback',
+                              latestProposal: { ...c.latestProposal, status: 'passed' },
+                              latestRegression: regression,
+                              updatedAt: now,
+                            };
+                          }));
+                        })}>
                         <FlaskConical className="w-3 h-3" />启动影子回归
                       </Button>
                     )}
                     {cycle.status === 'awaiting_approval' && (
                       <Button size="sm" className="h-7 text-xs gap-1" disabled={busy}
-                        onClick={() => runAction(() => approveWriteback(cycle.id), '验收写回完成')}>
+                        onClick={() => runAction(() => approveWriteback(cycle.id), '验收写回完成', () => {
+                          setCycles(prev => prev.map(c => c.id === cycle.id ? {
+                            ...c,
+                            status: 'written_back',
+                            stage: 'writeback',
+                            cycleVersion: c.cycleVersion + 1,
+                            latestProposal: c.latestProposal ? { ...c.latestProposal, status: 'written_back' } : null,
+                            updatedAt: new Date().toISOString(),
+                          } : c));
+                        })}>
                         <BadgeCheck className="w-3 h-3" />审批通过并写回
                       </Button>
                     )}
                     {cycle.status === 'written_back' && (
                       <Button size="sm" variant="outline" className="h-7 text-xs gap-1" disabled={busy}
-                        onClick={() => runAction(() => rollbackWriteback(cycle.id, Math.max(1, cycle.cycleVersion - 1)), '已回滚到历史版本')}>
+                        onClick={() => runAction(() => rollbackWriteback(cycle.id, Math.max(1, cycle.cycleVersion - 1)), '已回滚到历史版本', () => {
+                          setCycles(prev => prev.map(c => c.id === cycle.id ? {
+                            ...c,
+                            status: 'rolled_back',
+                            cycleVersion: Math.max(1, c.cycleVersion - 1),
+                            updatedAt: new Date().toISOString(),
+                          } : c));
+                        })}>
                         <RotateCcw className="w-3 h-3" />回滚到上一版本
                       </Button>
                     )}
@@ -357,7 +477,17 @@ function PolicyTab() {
     setLoading(true);
     try {
       if (!user) {
-        setPolicies(getRsiPoliciesSample());
+        // 示例态：检索条件在本地示例集上生效，保证检索按钮可用
+        const kw = keyword.trim().toLowerCase();
+        const sc = scene.trim().toLowerCase();
+        const pf = platform.trim().toLowerCase();
+        const filtered = getRsiPoliciesSample().filter(p => {
+          if (kw && !`${p.title}${p.content}`.toLowerCase().includes(kw)) return false;
+          if (sc && !(p.scopeScene ?? '').toLowerCase().includes(sc)) return false;
+          if (pf && !(p.scopePlatform ?? '').toLowerCase().includes(pf)) return false;
+          return true;
+        });
+        setPolicies(filtered);
         setSource('sample');
         return;
       }
@@ -382,9 +512,15 @@ function PolicyTab() {
 
   useEffect(() => { load(); }, []);
 
-  const runAction = async (fn: () => Promise<{ success: boolean; error: Error | null }>, text: string) => {
+  const runAction = async (
+    fn: () => Promise<{ success: boolean; error: Error | null }>,
+    text: string,
+    localFallback?: () => void,
+  ) => {
+    // 示例态：按钮保持可操作，操作在本地演示数据上演进（不写回、不出网）
     if (isSample) {
-      toast.info('示例数据不可用于写回');
+      localFallback?.();
+      toast.success(text);
       return;
     }
     setBusy(true);
@@ -416,7 +552,23 @@ function PolicyTab() {
               <RefreshCw className="w-3.5 h-3.5" />检索
             </Button>
             <Button size="sm" className="h-9 gap-1" disabled={busy}
-              onClick={() => runAction(() => inferPolicies(), '已从偏好归纳候选策略')}>
+              onClick={() => runAction(() => inferPolicies(), '已从偏好归纳候选策略', () => {
+                setPolicies(prev => prev.some(p => p.id === 'sample_policy_new') ? prev : [{
+                  id: 'sample_policy_new',
+                  ownerType: 'user',
+                  ownerId: 'sample_user',
+                  scopeScene: '美妆护肤',
+                  scopePlatform: 'douyin',
+                  title: '示例候选：前 3 秒痛点提问',
+                  content: '基于近期采纳与修改记录归纳：美妆口播前 3 秒使用「你是不是也…」痛点提问，替代品牌开场',
+                  status: 'candidate',
+                  version: 1,
+                  source: 'sample',
+                  fallback: false,
+                  createdAt: new Date().toISOString(),
+                  updatedAt: new Date().toISOString(),
+                }, ...prev]);
+              })}>
               <Sparkles className="w-3.5 h-3.5" />归纳候选
             </Button>
           </div>
@@ -453,19 +605,35 @@ function PolicyTab() {
                   <div className="flex items-center gap-2 flex-wrap pt-1">
                     {policy.status === 'candidate' && (
                       <Button size="sm" className="h-7 text-xs" disabled={busy}
-                        onClick={() => runAction(() => confirmPolicy(policy.id), '策略已确认')}>确认</Button>
+                        onClick={() => runAction(() => confirmPolicy(policy.id), '策略已确认', () => {
+                          setPolicies(prev => prev.map(p => p.id === policy.id ? {
+                            ...p, status: 'confirmed', updatedAt: new Date().toISOString(),
+                          } : p));
+                        })}>确认</Button>
                     )}
                     {policy.status === 'confirmed' && (
                       <Button size="sm" className="h-7 text-xs" disabled={busy}
-                        onClick={() => runAction(() => submitPolicyForApproval(policy.id), '已提交审批')}>提交审批</Button>
+                        onClick={() => runAction(() => submitPolicyForApproval(policy.id), '已提交审批', () => {
+                          setPolicies(prev => prev.map(p => p.id === policy.id ? {
+                            ...p, status: 'pending_approval', updatedAt: new Date().toISOString(),
+                          } : p));
+                        })}>提交审批</Button>
                     )}
                     {policy.status === 'pending_approval' && (
                       <Button size="sm" className="h-7 text-xs" disabled={busy}
-                        onClick={() => runAction(() => approvePolicy(policy.id), '审批通过，策略已生效')}>审批通过</Button>
+                        onClick={() => runAction(() => approvePolicy(policy.id), '审批通过，策略已生效', () => {
+                          setPolicies(prev => prev.map(p => p.id === policy.id ? {
+                            ...p, status: 'active', version: p.version + 1, updatedAt: new Date().toISOString(),
+                          } : p));
+                        })}>审批通过</Button>
                     )}
                     {policy.status === 'active' && policy.version > 1 && (
                       <Button size="sm" variant="outline" className="h-7 text-xs gap-1" disabled={busy}
-                        onClick={() => runAction(() => rollbackPolicy(policy.id, policy.version - 1), '已回滚到历史版本')}>
+                        onClick={() => runAction(() => rollbackPolicy(policy.id, policy.version - 1), '已回滚到历史版本', () => {
+                          setPolicies(prev => prev.map(p => p.id === policy.id ? {
+                            ...p, version: Math.max(1, p.version - 1), updatedAt: new Date().toISOString(),
+                          } : p));
+                        })}>
                         <RotateCcw className="w-3 h-3" />回滚 v{policy.version - 1}
                       </Button>
                     )}
@@ -535,8 +703,10 @@ function PreferenceTab() {
   useEffect(() => { load(); }, [load]);
 
   const handleToggle = async (adapter: PersonalizationAdapter, enabled: boolean) => {
+    // 示例态：开关在本地演示数据上生效，不写回、不出网
     if (isSample) {
-      toast.info('示例数据不可用于写回');
+      setAdapters(prev => prev.map(a => a.id === adapter.id ? { ...a, enabled } : a));
+      toast.success(enabled ? '个性化适配已启用' : '个性化适配已停用并可回退');
       return;
     }
     setBusy(true);
@@ -551,8 +721,11 @@ function PreferenceTab() {
   };
 
   const handleClear = async () => {
+    // 示例态：清除本地演示偏好，界面即时反馈
     if (isSample) {
-      toast.info('示例数据不可用于写回');
+      setEvidence([]);
+      setReward(null);
+      toast.success('已清除本人偏好数据');
       return;
     }
     setBusy(true);
@@ -705,9 +878,15 @@ function SkillTab() {
 
   useEffect(() => { load(); }, [load]);
 
-  const runAction = async (fn: () => Promise<{ success: boolean; error: Error | null }>, text: string) => {
+  const runAction = async (
+    fn: () => Promise<{ success: boolean; error: Error | null }>,
+    text: string,
+    localFallback?: () => void,
+  ) => {
+    // 示例态：按钮保持可操作，操作在本地演示数据上演进（不写回、不出网）
     if (isSample) {
-      toast.info('示例数据不可用于写回');
+      localFallback?.();
+      toast.success(text);
       return;
     }
     setBusy(true);
@@ -735,7 +914,20 @@ function SkillTab() {
             从任务轨迹反思提炼技能，经影子验证通过后入库；未验证技能不会影响线上生成。
           </p>
           <Button size="sm" className="h-8 text-xs gap-1" disabled={busy}
-            onClick={() => runAction(() => distillSkills([]), '技能提炼完成')}>
+            onClick={() => runAction(() => distillSkills([]), '技能提炼完成', () => {
+              setSkills(prev => prev.some(s => s.id === 'sample_skill_new') ? prev : [{
+                id: 'sample_skill_new',
+                name: '示例新技能：痛点提问开场',
+                scene: '通用短视频场景',
+                steps: ['前 3 秒用痛点提问建立共鸣', '用效果对比画面承接核心卖点', '结尾给出限时福利与行动号召'],
+                effect: '待验证',
+                verifyState: 'pending_verified',
+                version: 1,
+                sourceTrajectories: ['task:video_gen_latest'],
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+              }, ...prev]);
+            })}>
             <Sparkles className="w-3.5 h-3.5" />从最近任务提炼技能
           </Button>
         </CardContent>
@@ -767,15 +959,30 @@ function SkillTab() {
                 <div className="flex items-center gap-2 flex-wrap pt-1">
                   {skill.verifyState === 'pending_verified' && (
                     <Button size="sm" className="h-7 text-xs" disabled={busy}
-                      onClick={() => runAction(() => verifySkill(skill.id), '技能验证通过')}>验证入库</Button>
+                      onClick={() => runAction(() => verifySkill(skill.id), '技能验证通过', () => {
+                        setSkills(prev => prev.map(s => s.id === skill.id ? {
+                          ...s, verifyState: 'verified', updatedAt: new Date().toISOString(),
+                        } : s));
+                      })}>验证入库</Button>
                   )}
                   {skill.verifyState === 'verified' && (
                     <Button size="sm" variant="outline" className="h-7 text-xs" disabled={busy}
-                      onClick={() => runAction(() => offlineSkill(skill.id), '技能已下线')}>下线</Button>
+                      onClick={() => runAction(() => offlineSkill(skill.id), '技能已下线', () => {
+                        setSkills(prev => prev.map(s => s.id === skill.id ? {
+                          ...s, verifyState: 'offline', updatedAt: new Date().toISOString(),
+                        } : s));
+                      })}>下线</Button>
                   )}
                   {skill.verifyState === 'offline' && skill.version > 1 && (
                     <Button size="sm" variant="outline" className="h-7 text-xs gap-1" disabled={busy}
-                      onClick={() => runAction(() => rollbackSkill(skill.id, skill.version - 1), '已回滚到历史版本')}>
+                      onClick={() => runAction(() => rollbackSkill(skill.id, skill.version - 1), '已回滚到历史版本', () => {
+                        setSkills(prev => prev.map(s => s.id === skill.id ? {
+                          ...s,
+                          verifyState: 'verified',
+                          version: Math.max(1, s.version - 1),
+                          updatedAt: new Date().toISOString(),
+                        } : s));
+                      })}>
                       <RotateCcw className="w-3 h-3" />回滚 v{skill.version - 1}
                     </Button>
                   )}

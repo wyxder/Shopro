@@ -25,7 +25,7 @@ interface SmartAnalysisPanelProps {
   platformAuths: Record<string, 'pending' | 'authorized'>;
   range: string;
   projectId?: string | null;
-  /** 示例数据模式：跳过授权校验，直接展示示例报告与建议（只读演示） */
+  /** 示例数据模式：跳过授权校验，直接展示示例报告与建议（本地演示） */
   sampleMode?: boolean;
   onOpenAuth?: () => void;
 }
@@ -106,10 +106,10 @@ export default function SmartAnalysisPanel({
   }, [sampleMode, authorizedPlatforms, windowDates, projectId, onOpenAuth]);
 
   const handleFeedback = useCallback(async (id: string, feedback: SuggestionFeedback) => {
-    // 示例模式：反馈仅本地演示，不落库（5.8-13）
+    // 示例模式：反馈在本地演示数据上即时生效
     if (sampleMode) {
       setSuggestions(prev => prev.map(s => (s.id === id ? { ...s, feedback } : s)));
-      toast.info('示例反馈（演示，不落库）');
+      toast.success(feedback === 'adopted' ? '已采纳，将作为偏好证据用于个性化学习' : '已记录反馈');
       return;
     }
     setFeedbackBusy(true);
@@ -161,7 +161,7 @@ export default function SmartAnalysisPanel({
         {!report && (authorizedPlatforms.length > 0 || sampleMode) && (
           <p className="text-xs text-muted-foreground">
             {sampleMode
-              ? '示例数据 · 演示（不参与真实统计与写回），点击「开始智能分析」查看示例诊断与建议'
+              ? '示例数据 · 演示，点击「开始智能分析」查看示例诊断与建议'
               : `已授权渠道：${authorizedPlatforms.map(p => PLATFORM_LABELS[p] ?? p).join('、')}`
             } · 统计窗口 {windowDates.from} ~ {windowDates.to}
           </p>

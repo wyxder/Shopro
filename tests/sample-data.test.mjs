@@ -18,6 +18,10 @@ import {
   getRsiRewardModelSample,
   getRsiSkillsSample,
 } from '../src/lib/sample-data/rsiSample.ts';
+import {
+  AD_SAMPLE_PLATFORMS,
+  buildAdPerformanceSample,
+} from '../src/lib/sample-data/adPerformanceSample.ts';
 import { RSI_ERROR_CODES } from '../src/types/rsi.ts';
 
 // ─── 来源适配与只读守卫 ─────────────────────────────────────────────────────
@@ -56,6 +60,24 @@ test('S-04 数据分析示例报告字段完整且核心指标非零', () => {
   for (const key of ['impressions', 'clicks', 'conversions', 'spend', 'revenue', 'ctr', 'cvr', 'roas']) {
     assert.equal(typeof metrics[key], 'number', `${key} 应为数值`);
     assert.ok(metrics[key] > 0, `${key} 示例值应为非零`);
+  }
+  assert.ok(metrics.impressions < 200000, '示例曝光量应保持小型演示量级');
+  assert.ok(metrics.revenue < 50000, '示例营收应保持小型演示量级');
+});
+
+test('S-12 多平台分析示例数据为小型演示量级', () => {
+  const rows = buildAdPerformanceSample(14);
+  assert.equal(rows.length, 14 * AD_SAMPLE_PLATFORMS.length);
+  assert.equal(new Set(rows.map((r) => r.platform)).size, AD_SAMPLE_PLATFORMS.length);
+
+  const totalImpressions = rows.reduce((a, r) => a + r.impressions, 0);
+  assert.ok(totalImpressions > 0 && totalImpressions < 200000, `总曝光 ${totalImpressions} 应在小型演示量级`);
+  for (const r of rows) {
+    assert.ok(r.impressions >= 600 && r.impressions <= 2000, '单条曝光应在 600~2000');
+    assert.ok(r.spend >= 32 && r.spend <= 100, '单条消耗应在 32~100');
+    assert.ok(r.revenue > r.spend, '示例营收应大于消耗');
+    assert.ok(r.ctr > 0 && r.cvr > 0 && r.roas > 0);
+    assert.equal(r.isSample, true);
   }
 });
 

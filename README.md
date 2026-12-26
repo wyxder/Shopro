@@ -86,7 +86,7 @@
 
 ---
 
-## 📁 目录结构与 43 个核心页面
+## 📁 目录结构与 44 个核心页面
 
 ```text
 Shopro AI/
@@ -133,7 +133,7 @@ Shopro AI/
 │   │   ├── sse.ts                  # SSE 流式解析及 StepAudio / Seedance API 轮询
 │   │   └── utils.ts                # CSS 样式合并等辅助函数
 │   ├── services/                   # 跨页面业务编排服务
-│   ├── pages/                      # 业务页面 (43 个核心页面及子页面)
+│   ├── pages/                      # 业务页面 (44 个核心页面及子页面)
 │   │   ├── LandingPage.tsx        # 品牌官网首页，播放 public/Shopro.mp4 1080P 实操演示
 │   │   ├── LoginPage.tsx          # 登录注册页面 (支持验证码与密码双重认证)
 │   │   ├── DashboardPage.tsx      # 工作台主页，展示快捷入口、生成历史和关键指标
@@ -168,7 +168,8 @@ Shopro AI/
 │   │   ├── LLMCachePage.tsx       # AI 缓存命中率监控与管理
 │   │   ├── TeamSpacePage.tsx      # 团队协作空间 (角色权限、协作管理)
 │   │   ├── OpenAPIPage.tsx        # 开放开发平台 (API Key 生成与 API 调试)
-│   │   ├── DataFeedbackPage.tsx   # 广告回流与自学习面板
+│   │   ├── DataFeedbackPage.tsx   # 多平台分析（投放效果追踪、智能数据分析与示例演示）
+│   │   ├── RsiEvolutionPage.tsx   # RSI 自进化（四阶段闭环与 L1/L2/L3 四分区）
 │   │   ├── TrendingPatternsPage.tsx# 千万级热门爆款视频模式分析
 │   │   ├── PersonalizePage.tsx    # 账号私有风格模型定制微调
 │   │   ├── BatchCreatePage.tsx    # 批量生成管理器 (批量计算并扣除积分)
@@ -364,6 +365,12 @@ https://shopro-backend.netlify.app/（测试模拟版）
 *   **系统运维与 MSW 零成本恢复 (System & Demo Reset)**：服务健康度、RBAC 角色与管理员、审批中心（积分调账审批 / 退款审批）、全局搜索与操作审计日志，支持演示种子数据一键恢复。
 *   **生产环境 Spring Boot 无缝对接**：前端 API 统一为 `/api/admin/**`，采用 `ApiResponse<T>` / `PageResult<T>` 统一契约。生产环境修改 `VITE_USE_MOCK=false` 即可秒级接轨真实后端。
 
+### 11. 📊 多平台分析与 RSI 自进化
+*   **多平台分析（数据分析）**：聚合抖音、TikTok、小红书、快手、B站五大渠道投放数据，展示曝光/点击/转化/消耗/营收 KPI 与 CTR、CVR、ROAS 效率指标；趋势图按日期聚合多平台数据，避免同日重复点位。无真实投放数据时自动进入示例演示模式（小型账户量级：单条曝光 600~2000、消耗 32~100），界面按钮保持完整可操作。
+*   **智能数据分析**：一键触发 AI 诊断，输出结构化诊断结论、环比异常原因提示与针对性决策建议卡片；建议支持采纳、忽略、标记无效反馈，示例模式下反馈在本地即时生效。
+*   **RSI 自进化（NEW）**：评测驱动的自进化闭环，覆盖「失败归因 → 优化提案 → 影子回归 → 审批写回 → 版本回滚」四阶段流程，以及 L1 用户策略（MAPL）、L2 用户品味（PLRM）、L3 工作技能（ARSE）四分区管理；示例态支持全流程本地演示操作。
+*   **示例数据安全边界**：示例数据以 `SampleBadge` 显式标识；`rsi-agent` 对所有 `source='sample'` 的变异类请求统一返回 `SAMPLE_READONLY(4300)`，确保示例演示永不写回真实库。
+
 ---
 
 ## ⚙️ 部署指南
@@ -402,7 +409,7 @@ pnpm lint               # 类型检查 + Biome + 自定义规则 + 构建自检
 supabase db push                          # 或手动执行 supabase/schema.sql 与 migrations/
                                           # ⚠️ 托管 Supabase 上 git push 不会自动应用迁移，需手动执行 SQL
 
-# 2. Edge Functions：部署 22 个微函数
+# 2. Edge Functions：部署 23 个微函数
 supabase functions deploy                 # 或按目录逐个 deploy（seedance / alipay-payment-order / …）
 
 # 3. 密钥注入：一律通过 secrets 注入，缺失时相关函数返回 503（无明文兜底）
@@ -600,9 +607,9 @@ docker compose -f docker-compose.mcp.yml up     # 或容器化 HTTP/SSE 模式�
 
 | 层级 | 名称 | 核心组成 |
 |---|---|---|
-| ① | 接入层（Web 前端） | **商家创作端**（React 18 + TS + Vite，43 页面模块，Radix UI / TailwindCSS / SSE 流式）；**厂商运营中台**（Vue 3 + Element Plus + Pinia，多租户、Attempt 追踪、故障退款、内容风控、积分调账）；**MCP 开放生态**（Python FastMCP，tools.json 封装 7 大工具，HTTP/SSE + stdio，Docker） |
-| ② | 网关与无服务器计算层 | Vercel Edge 代理重写（glm/siliconflow/tokendance/openai-next/dxkp）；FastAPI 代理（密钥隔离透传）；Supabase Edge Functions ×22（AI 编排 + 支付 + 短信）；RLS / JWT / 限流 / 验签 |
-| ③ | BaaS 核心层 | Auth/JWT；PostgreSQL + RLS（products/video_tasks/works/profiles/teams/api_keys/coupons，29 迁移，原子扣费 RPC + credit_logs + 兑换码核销）；pgvector 向量库（RAG/Few-shot）；Storage + CDN |
+| ① | 接入层（Web 前端） | **商家创作端**（React 18 + TS + Vite，44 页面模块，Radix UI / TailwindCSS / SSE 流式）；**厂商运营中台**（Vue 3 + Element Plus + Pinia，多租户、Attempt 追踪、故障退款、内容风控、积分调账）；**MCP 开放生态**（Python FastMCP，tools.json 封装 7 大工具，HTTP/SSE + stdio，Docker） |
+| ② | 网关与无服务器计算层 | Vercel Edge 代理重写（glm/siliconflow/tokendance/openai-next/dxkp）；FastAPI 代理（密钥隔离透传）；Supabase Edge Functions ×23（AI 编排 + 支付 + 短信）；RLS / JWT / 限流 / 验签 |
+| ③ | BaaS 核心层 | Auth/JWT；PostgreSQL + RLS（products/video_tasks/works/profiles/teams/api_keys/coupons，34 迁移，原子扣费 RPC + credit_logs + 兑换码核销）；pgvector 向量库（RAG/Few-shot）；Storage + CDN |
 | ④ | AI 多模态模型服务层 | 文本：DeepSeek-V4-Flash + GLM-5.3-Flash；语音：CosyVoice2 + TeleSpeechASR；视频：Seedance 2.0；图像：Flux 1.1 Pro；备份：Kling/Sora/MiniMax（故障降级） |
 | ⑤ | 支付与数据生态层 | 支付宝 AI 付 + 微信 Webhook；选品引擎（FastData/EchoTik/Kalodata/TikMeta）；跨平台发布；ROI 预测/A/B 回流 |
 
@@ -682,6 +689,8 @@ docker compose -f docker-compose.mcp.yml up     # 或容器化 HTTP/SSE 模式�
 
 **结果统计**：共 23 个用例 —— ✅ 通过 22 项，⚠️ 非阻断提示 1 项（TC-A3），❌ 失败 0 项。业务闭环与 AI 真实性全链路实测通过。
 
+> **2026-12-26 增量回归**：多平台分析与 RSI 自进化示例数据交互修复后，`pnpm test` 29 项自动化测试全部通过（10 项契约自检 + 7 项 RSI 状态机 + 12 项示例数据规模），`pnpm build` 构建成功，修改文件 `tsc --noEmit` 与 Biome lint 无错误。
+
 ---
 
 ## 🤖 码道（CodeArts Agent）在项目开发中的应用
@@ -693,10 +702,10 @@ docker compose -f docker-compose.mcp.yml up     # 或容器化 HTTP/SSE 模式�
 | 阶段 | 码道承担的工作 | 代表产物 | 可核验方式 |
 |---|---|---|---|
 | 环境搭建 | 工程初始化、配置生成、规范落地 | `package.json`、`vite.config.ts`、`tsconfig.*`、`.rules/`、`.codeartsdoer/` | `pnpm install && pnpm dev` |
-| 功能生成 | 页面/组件/Edge Function/SQL 生成与契约补齐 | `src/pages`（44）、`src/components`（74）、`supabase/functions`（23 + `_shared`）、`migrations`（34） | 对照提交历史与页面清单 |
+| 功能生成 | 页面/组件/Edge Function/SQL 生成与契约补齐 | `src/pages`（44）、`src/components`（77）、`supabase/functions`（23 + `_shared`）、`migrations`（34） | 对照提交历史与页面清单 |
 | 调试排错 | 报错定位、探针脚本、修复与回归 | `scratch/`（17 个探针）、`docs/codearts/04-调试排错记录.md` | 按记录中的 commit 复现 |
 | 文档产出 | README、架构说明、测试用例、开发规范 | `README.md`、`docs/doc/TEST_CASES.md`、`docs/技术开发规范.md` | 按首次提交时间追溯 |
-| 质量整改 | 评分分析、密钥治理、口径统一、契约测试与 CI | `区域赛评分.md`、`b50de9c`、`35101de`、`scripts/contracts.mjs` | `pnpm test`（9 项契约自检） |
+| 质量整改 | 评分分析、密钥治理、口径统一、契约测试与 CI | `区域赛评分.md`、`b50de9c`、`35101de`、`scripts/contracts.mjs` | `pnpm test`（29 项自动化测试：10 项契约 + 7 项 RSI 状态机 + 12 项示例数据） |
 
 ### 二、协作方法（可复用）
 
@@ -708,7 +717,7 @@ docker compose -f docker-compose.mcp.yml up     # 或容器化 HTTP/SSE 模式�
 
 ### 三、真实性说明与不足
 
-- **可核验范围**：2026-06-15 起的代码、SQL、文档与 173 次提交均可追溯；2026-10-01 后 29 次提交覆盖支付、后台、兑换码与安全整改。
+- **可核验范围**：2026-06-15 起的代码、SQL、文档与 197 次提交均可追溯（截至 2026-12-26）；2026-10-01 后新增提交覆盖支付、后台、兑换码、安全整改与 RSI 自进化闭环。
 - **历史边界**：2026-11-20 之前的逐次会话未留存导出记录，因此 `docs/codearts/05-文档生成记录.md` 中相关条目标注"待确认"，不做扩大归因；2026-11-20 起的评分分析、证据链、密钥治理、契约测试均有当次记录与提交。
 - **已知不足**：早期未建立会话台账，导致赛后证据补录成本高；该问题已通过 `docs/codearts/` 的登记规范纠正。
 - **不冒充真实能力**：模拟/降级分支在 `CURRENT_STATE.md` 中显式标记 `simulated` / `degraded`，演示与文档均不将其表述为真实调用。

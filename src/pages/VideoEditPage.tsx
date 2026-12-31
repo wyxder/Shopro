@@ -26,7 +26,9 @@ import { Slider } from '@/components/ui/slider';
 import { useAuth } from '@/contexts/AuthContext';
 import { supabase } from '@/db/supabase';
 import { audioRecorder } from '@/lib/audioRecorder';
+import { buildExportMaterialPayload } from '@/lib/exportMaterial';
 import { sendStepAudioASR } from '@/lib/sse';
+import { computeMovedClipStart, computeTrimmedClip, findAdjacentTimelineTime } from '@/lib/timeline';
 import { cn } from '@/lib/utils';
 import { extractVideoFirstFrame, extractVideoMeta, getVideoCoverImage } from '@/lib/videoFrame';
 
@@ -81,6 +83,8 @@ interface TrackItem {
   name: string;
   start: number;
   duration: number;
+  /** 源素材裁剪入点（秒）：左边缘裁剪后从这里开始播放 */
+  sourceStart?: number;
   type: 'video' | 'audio' | 'text' | 'image';
   url?: string;
   scale?: number;
@@ -540,7 +544,7 @@ function MediaLibraryPanel({ materials, onAdd, importedVideos, onImportVideo, on
               <label className="flex flex-col items-center justify-center gap-2 border-2 border-dashed border-zinc-700 hover:border-indigo-500 rounded-lg py-5 cursor-pointer bg-zinc-800/30 hover:bg-indigo-600/5 transition-all">
                 <input
                   type="file"
-                  accept="video/*,image/*,audio/*"
+                  accept="video/*,image/*"
                   className="hidden"
                   onChange={async (e) => {
                     const file = e.target.files?.[0];
@@ -1410,16 +1414,17 @@ function PipPanel({
   };
 
   const handleApplyTemplate = (templateName: string) => {
+    const pipId = `pip-tmpl-${Date.now()}`;
     const templateTracks: TrackItem[] = [
       { id: `v-tmpl-${Date.now()}`, trackId: 'video', name: `${templateName}·主画面`, start: 0, duration: 15, type: 'video', url: '/Video/CreatOK_11.mp4' },
-      { id: `pip-tmpl-${Date.now()}`, trackId: 'pip', name: `${templateName}·带货微距`, start: 2, duration: 10, type: 'video', url: '/Video/CreatOK_5.mp4' },
+      { id: pipId, trackId: 'pip', name: `${templateName}·带货微距`, start: 2, duration: 10, type: 'video', url: '/Video/CreatOK_5.mp4' },
       { id: `t-tmpl-${Date.now()}`, trackId: 'text', name: '限时抢购 · 立即下单立减50元！', start: 3, duration: 6, type: 'text', fontStyle: 'fs3' },
       { id: `a-tmpl-${Date.now()}`, trackId: 'audio', name: '动感节奏BGM', start: 0, duration: 15, type: 'audio', url: '/Video/CreatOK_2.mp4' },
     ];
     setTracks(templateTracks);
     setPipSettings({ x: 75, y: 25, scale: 100, rotation: 0, opacity: 100, blendMode: '正常' });
     setPipLayers([
-      { id: `pip-tmpl-${Date.now()}`, name: `${templateName}·带货微距`, url: '/Video/CreatOK_5.mp4', type: 'video', visible: true, locked: false }
+      { id: pipId, name: `${templateName}·带货微距`, url: '/Video/CreatOK_5.mp4', type: 'video', visible: true, locked: false }
     ]);
     toast.success(`🎉「${templateName}」全套工程预设已加载至时间轴！`);
   };
@@ -2977,13 +2982,40 @@ const DEFAULT_TRACKS: TrackItem[] = [
   }
 ];
 
+// ── 时间轴轨道行配置（主视频 / 画中画 / 音频 / 文案 / 特效）───────────────
+type TimelineTrackKey = 'video' | 'pip' | 'audio' | 'text' | 'effects';
+const TIMELINE_TRACK_ROWS: Array<{
+  key: TimelineTrackKey;
+  label: string;
+  icon: React.ElementType;
+  height: string;
+  match: (item: TrackItem) => boolean;
+}> = [
+  { key: 'video', label: '主轨道', icon: Film, height: 'h-9', match: t => t.trackId === 'video' },
+  { key: 'pip', label: '画中画', icon: Layers, height: 'h-7', match: t => t.trackId === 'pip' },
+  { key: 'audio', label: '音频', icon: Music2, height: 'h-7', match: t => t.trackId === 'audio' },
+  { key: 'text', label: '文案', icon: Type, height: 'h-6', match: t => t.trackId === 'text' },
+  { key: 'effects', label: '特效', icon: Sparkles, height: 'h-6', match: t => t.trackId === 'effects' || t.trackId === 'sticker' },
+];
+
+const TIMELINE_CLIP_STYLES: Record<TimelineTrackKey, { box: string; ring: string; text: string }> = {
+  video: { box: 'bg-indigo-600/50 border-indigo-400/60 hover:bg-indigo-600/70', ring: 'ring-indigo-400', text: 'text-indigo-100' },
+  pip: { box: 'bg-cyan-600/50 border-cyan-400/60 hover:bg-cyan-600/70', ring: 'ring-cyan-400', text: 'text-cyan-100' },
+  audio: { box: 'bg-emerald-600/50 border-emerald-400/60 hover:bg-emerald-600/70', ring: 'ring-emerald-400', text: 'text-emerald-100' },
+  text: { box: 'bg-amber-600/50 border-amber-400/60 hover:bg-amber-600/70', ring: 'ring-amber-400', text: 'text-amber-100' },
+  effects: { box: 'bg-purple-600/50 border-purple-400/60 hover:bg-purple-600/70', ring: 'ring-purple-400', text: 'text-purple-100' },
+};
+
+const getTimelineTrackKey = (item: TrackItem): TimelineTrackKey =>
+  item.trackId === 'sticker' ? 'effects' : (item.trackId as TimelineTrackKey);
+
 // 清理历史草稿/存档中遗留的「光晕特效」片段，保证效果轨初始为空
 const stripLegacyGlowFx = (list: TrackItem[]) => list.filter(t => !(t.trackId === 'effects' && t.name === '光晕特效'));
 
 // 媒体库历史测试杂项素材（微信截图、超慢跑/减肥类短视频等），
 // 不再展示并同步从数据库删除，不影响用户后续新上传/导入的素材
 const LEGACY_JUNK_MATERIAL_PATTERNS: RegExp[] = [
-  /^微信图片_2026/, /^超慢跑的好处/, /减肥的意义/, /轻松的运动/, /^A?2?0\.png$/i, /^生成带货视频/,
+  /^微信图片_2026/, /^超慢跑的好处/, /减肥的意义/, /轻松的运动/, /^A?2?0\.png$/i,
 ];
 const isLegacyJunkMaterial = (name: string) => LEGACY_JUNK_MATERIAL_PATTERNS.some(re => re.test(name));
 
@@ -3028,6 +3060,7 @@ export default function VideoEditPage() {
     resolution: string;
     size: string;
     project_id: string;
+    material_saved: boolean;
   } | null>(null);
 
   // 内部稳定跟踪当前项目 ID（消除路由异步更新延迟）
@@ -3152,6 +3185,14 @@ export default function VideoEditPage() {
     return () => document.removeEventListener('fullscreenchange', onFSChange);
   }, []);
 
+  // Timeline layout constants — px-per-second based（需先于拖拽/裁剪 hook 定义）
+  const TRACK_LABEL_W = 60; // width of the track icon label column in px
+  const TRACK_CONTENT_OFFSET = TRACK_LABEL_W + 12; // 60 + 6 (padding) + 6 (gap) = 72px
+  const BASE_PX_PER_SEC = 20; // at zoom=0 each second = 20px
+  const pxPerSec = BASE_PX_PER_SEC * (1 + zoom * 0.08); // zoom 0→100 scales 20→180px/s
+  const timelinePxWidth = TRACK_CONTENT_OFFSET + duration * pxPerSec;
+  const timelineMinWidth = 600; // minimum scrollable width
+
   const [dragInfo, setDragInfo] = useState<{
     id: string;
     startX: number;
@@ -3162,7 +3203,25 @@ export default function VideoEditPage() {
     offsetY: number;
   } | null>(null);
 
+  // 时间轴片段边缘裁剪状态（左边缘调整入点，右边缘调整时长）
+  const [trimInfo, setTrimInfo] = useState<{
+    id: string;
+    edge: 'left' | 'right';
+    startX: number;
+    initialStart: number;
+    initialDuration: number;
+    initialSourceStart: number;
+  } | null>(null);
+
+  // 时间轴片段右键菜单
+  const [timelineMenu, setTimelineMenu] = useState<{ x: number; y: number; itemId: string } | null>(null);
+
+  // 「添加轨道」素材选择弹窗
+  const [addTrackOpen, setAddTrackOpen] = useState(false);
+  const [addTrackType, setAddTrackType] = useState<'video' | 'image' | 'audio'>('video');
+
   const handleTrackItemMouseDown = (e: React.MouseEvent, item: TrackItem) => {
+    if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
     setSelectedTrackItem(item.id);
@@ -3192,28 +3251,20 @@ export default function VideoEditPage() {
 
       const item = tracks.find(t => t.id === dragInfo.id);
       if (item) {
-        const trackContainer = rulerRef.current;
-        let finalStart = item.start;
-        if (trackContainer) {
-          const ticksContainer = trackContainer.querySelector('.flex-1');
-          if (ticksContainer) {
-            const rect = ticksContainer.getBoundingClientRect();
-            const scrollableWidth = rect.width;
-            if (scrollableWidth > 0) {
-              const secondsPerPixel = duration / scrollableWidth;
-              const dt = dx * secondsPerPixel;
-              finalStart = Math.max(0, Math.min(duration - item.duration, dragInfo.initialStart + dt));
-            }
-          }
-        }
+        // 按真实 px/秒换算（缩放后仍与指针 1:1 对齐），并吸附播放头、0 点与其它片段边缘
+        const snapPoints = [0, currentTime, ...tracks.filter(t => t.id !== item.id).flatMap(t => [t.start, t.start + t.duration])];
+        const finalStart = computeMovedClipStart(dragInfo.initialStart, dx, pxPerSec, snapPoints);
 
-        const trackTypes: ('video' | 'audio' | 'text' | 'image')[] = ['video', 'audio', 'text', 'image'];
-        const currentIdx = trackTypes.indexOf(item.type);
-        const trackShift = Math.round(dy / 38);
-        let newIdx = currentIdx + trackShift;
-        newIdx = Math.max(0, Math.min(trackTypes.length - 1, newIdx));
-        const newType = trackTypes[newIdx];
-        const newTrackId = newType === 'text' ? 'text' : newType === 'image' ? 'effects' : newType;
+        const trackOrder: Array<'video' | 'pip' | 'audio' | 'text' | 'effects'> = ['video', 'pip', 'audio', 'text', 'effects'];
+        const currentIdx = Math.max(0, trackOrder.indexOf(item.trackId as (typeof trackOrder)[number]));
+        const trackShift = Math.round(dy / 34);
+        const newIdx = Math.max(0, Math.min(trackOrder.length - 1, currentIdx + trackShift));
+        const newTrackId = trackOrder[newIdx];
+        const newType: TrackItem['type'] =
+          newTrackId === 'video' ? 'video' :
+            newTrackId === 'pip' ? (item.type === 'image' ? 'image' : 'video') :
+              newTrackId === 'audio' ? 'audio' :
+                newTrackId === 'text' ? 'text' : 'image';
 
         setTracks(prev => prev.map(t => {
           if (t.id === dragInfo.id) {
@@ -3227,8 +3278,9 @@ export default function VideoEditPage() {
           return t;
         }));
 
-        if (newType !== item.type) {
-          toast.success(`已将片段拖动至新轨道`, { description: `新位置: ${newType === 'video' ? '主视频' : newType === 'audio' ? '音频' : newType === 'text' ? '字幕' : '特效'}` });
+        if (newTrackId !== dragInfo.initialTrackId) {
+          const labels: Record<string, string> = { video: '主视频', pip: '画中画', audio: '音频', text: '字幕', effects: '特效' };
+          toast.success(`已将片段拖动至「${labels[newTrackId]}」轨道`, { description: `起始位置 ${finalStart.toFixed(1)}s` });
         }
       }
 
@@ -3241,7 +3293,65 @@ export default function VideoEditPage() {
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
     };
-  }, [dragInfo, tracks, duration]);
+  }, [dragInfo, tracks, duration, pxPerSec, currentTime]);
+
+  // 时间轴片段边缘修剪：拖拽左右把手改变入点/时长，实时反馈到时间轴与预览
+  const handleTrimStart = (e: React.MouseEvent, item: TrackItem, edge: 'left' | 'right') => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setSelectedTrackItem(item.id);
+    setTrimInfo({
+      id: item.id,
+      edge,
+      startX: e.clientX,
+      initialStart: item.start,
+      initialDuration: item.duration,
+      initialSourceStart: item.sourceStart ?? 0,
+    });
+  };
+
+  useEffect(() => {
+    if (!trimInfo) return;
+
+    const handleMouseMove = (e: MouseEvent) => {
+      const deltaPx = e.clientX - trimInfo.startX;
+      setTracks(prev => prev.map(t => {
+        if (t.id !== trimInfo.id) return t;
+        const result = computeTrimmedClip(
+          { start: trimInfo.initialStart, duration: trimInfo.initialDuration, sourceStart: trimInfo.initialSourceStart },
+          trimInfo.edge,
+          deltaPx,
+          pxPerSec,
+          duration,
+        );
+        return { ...t, ...result };
+      }));
+    };
+    const handleMouseUp = () => setTrimInfo(null);
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+  }, [trimInfo, pxPerSec, duration]);
+
+  // 点击时间轴空白处：把播放头定位到点击位置
+  const handleTimelineBlankSeek = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || e.target !== e.currentTarget) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const next = Math.max(0, Math.min(duration, (e.clientX - rect.left) / pxPerSec));
+    setCurrentTime(Number(next.toFixed(2)));
+  };
+
+  // 上一段 / 下一段跳转
+  const seekToAdjacentClip = (direction: 1 | -1) => {
+    const points = tracks.flatMap(t => [t.start, t.start + t.duration]);
+    const target = findAdjacentTimelineTime(points, currentTime, direction);
+    setCurrentTime(target !== undefined ? target : direction > 0 ? duration : 0);
+  };
 
   const handleDeleteMaterial = async (id: string) => {
     setMaterials(prev => prev.filter(m => m.id !== id));
@@ -3256,18 +3366,11 @@ export default function VideoEditPage() {
     }
   };
 
-  // Timeline layout constants — px-per-second based
-  const TRACK_LABEL_W = 60; // width of the track icon label column in px
-  const TRACK_CONTENT_OFFSET = TRACK_LABEL_W + 12; // 60 + 6 (padding) + 6 (gap) = 72px
-  const BASE_PX_PER_SEC = 20; // at zoom=0 each second = 20px
-  const pxPerSec = BASE_PX_PER_SEC * (1 + zoom * 0.08); // zoom 0→100 scales 20→180px/s
-  const timelinePxWidth = TRACK_CONTENT_OFFSET + duration * pxPerSec;
-  const timelineMinWidth = 600; // minimum scrollable width
+  // Timeline layout constants are defined above (before drag/trim hooks).
 
-
-  // Find active video/image clip under the playhead (prioritize selected and newest clips)
+  // Find active video clip under the playhead (only main video track; PIP clips render as overlay)
   const activeVideoClip = (() => {
-    const selectedClip = tracks.find(t => t.id === selectedTrackItem && t.type === 'video');
+    const selectedClip = tracks.find(t => t.id === selectedTrackItem && t.type === 'video' && t.trackId === 'video');
     if (selectedClip) {
       const end = selectedClip.start + selectedClip.duration;
       if (currentTime >= selectedClip.start && currentTime <= end) {
@@ -3276,7 +3379,7 @@ export default function VideoEditPage() {
     }
     return tracks.slice().reverse().find(track => {
       const end = track.start + track.duration;
-      return currentTime >= track.start && currentTime <= end && track.type === 'video';
+      return currentTime >= track.start && currentTime <= end && track.type === 'video' && track.trackId === 'video';
     });
   })();
   activeVideoClipRef.current = activeVideoClip;
@@ -3373,7 +3476,7 @@ export default function VideoEditPage() {
       });
     } else if (toolId === 'ai3') {
       setTracks(prev => {
-        const vidClips = prev.filter(t => t.type === 'video');
+        const vidClips = prev.filter(t => t.type === 'video' && t.trackId === 'video');
         if (vidClips.length === 0) return prev;
         const target = vidClips[0];
         if (target.duration > 4) {
@@ -3479,7 +3582,7 @@ export default function VideoEditPage() {
     });
   }, [currentTime]);
 
-  const hasVideoClips = tracks.some(t => t.type === 'video');
+  const hasVideoClips = tracks.some(t => t.type === 'video' && t.trackId === 'video');
   const rawVideoSrc = activeVideoClip?.url
     ? activeVideoClip.url
     : hasVideoClips
@@ -3488,11 +3591,11 @@ export default function VideoEditPage() {
   const currentVideoSrc = (rawVideoSrc && cachedUrls[rawVideoSrc]) ? cachedUrls[rawVideoSrc] : rawVideoSrc;
 
   // Selected track item object (默认回退展示主视频轨道)
-  const mainVideoTrack = tracks.find(t => t.type === 'video') || tracks[0];
+  const mainVideoTrack = tracks.find(t => t.type === 'video' && t.trackId === 'video') || tracks[0];
   const selectedTrackObj = tracks.find(t => t.id === selectedTrackItem) || mainVideoTrack;
 
-  // 画面预览特效以“播放头下的激活片段”为准，无激活片段时回退选中片段，避免选中文案/音频时主画面属性被重置
-  const videoFxClip = activeVideoClip ?? selectedTrackObj;
+  // 画面预览特效以“播放头下的激活片段”为准，无激活片段时回退主视频选中片段
+  const videoFxClip = activeVideoClip ?? (selectedTrackObj?.trackId === 'video' ? selectedTrackObj : mainVideoTrack);
 
   const [speed, setSpeed] = useState(1);
 
@@ -3660,51 +3763,45 @@ export default function VideoEditPage() {
     }
   };
 
+  // 在指定片段的指定时间点分割（时间轴右键菜单与工具栏共用）
+  const splitTrackItem = useCallback((itemId: string, atTime: number) => {
+    const item = tracks.find(t => t.id === itemId);
+    if (!item) return;
+
+    const relativePlayhead = atTime - item.start;
+    if (relativePlayhead <= 0.1 || relativePlayhead >= item.duration - 0.1) {
+      toast.warning('当前播放指针不在片段范围内，或距离边缘太近');
+      return;
+    }
+
+    const firstHalf = {
+      ...item,
+      duration: Number(relativePlayhead.toFixed(2)),
+    };
+    const secondHalf = {
+      ...item,
+      id: `${item.id}_split_${Date.now()}`,
+      name: `${item.name} (后半段)`,
+      start: Number(atTime.toFixed(2)),
+      duration: Number((item.duration - relativePlayhead).toFixed(2)),
+      sourceStart: Number(((item.sourceStart ?? 0) + relativePlayhead).toFixed(2)),
+    };
+
+    setTracks(prev => [...prev.filter(t => t.id !== itemId), firstHalf, secondHalf].sort((a, b) => a.start - b.start));
+    setSelectedTrackItem(firstHalf.id);
+    toast.success('片段已成功分割');
+  }, [tracks]);
+
   const handleSplit = useCallback(() => {
     if (!selectedTrackItem) {
       toast.error('请先选择一个轨道片段');
       return;
     }
-    const item = tracks.find(t => t.id === selectedTrackItem);
-    if (!item) return;
+    splitTrackItem(selectedTrackItem, currentTime);
+  }, [selectedTrackItem, currentTime, splitTrackItem]);
 
-    const relativePlayhead = currentTime - item.start;
-    if (relativePlayhead <= 0.1 || relativePlayhead >= item.duration - 0.1) {
-      toast.warning('当前播放指针不在选中片段范围内，或距离边缘太近');
-      return;
-    }
-
-    const firstHalfDuration = relativePlayhead;
-    const secondHalfDuration = item.duration - relativePlayhead;
-
-    const firstHalf = {
-      ...item,
-      duration: Number(firstHalfDuration.toFixed(2)),
-    };
-
-    const secondHalf = {
-      ...item,
-      id: `${item.id}_split_${Date.now()}`,
-      name: `${item.name} (后半段)`,
-      start: Number(currentTime.toFixed(2)),
-      duration: Number(secondHalfDuration.toFixed(2)),
-    };
-
-    setTracks(prev => {
-      const filtered = prev.filter(t => t.id !== selectedTrackItem);
-      return [...filtered, firstHalf, secondHalf].sort((a, b) => a.start - b.start);
-    });
-
-    setSelectedTrackItem(firstHalf.id);
-    toast.success('片段已成功分割');
-  }, [selectedTrackItem, tracks, currentTime]);
-
-  const handleCopy = useCallback(() => {
-    if (!selectedTrackItem) {
-      toast.error('请先选择一个轨道片段');
-      return;
-    }
-    const item = tracks.find(t => t.id === selectedTrackItem);
+  const copyTrackItem = useCallback((itemId: string) => {
+    const item = tracks.find(t => t.id === itemId);
     if (!item) return;
 
     const copyItem = {
@@ -3717,17 +3814,30 @@ export default function VideoEditPage() {
     setTracks(prev => [...prev, copyItem]);
     setSelectedTrackItem(copyItem.id);
     toast.success('已复制片段并放置在原片段后方');
-  }, [selectedTrackItem, tracks]);
+  }, [tracks]);
+
+  const handleCopy = useCallback(() => {
+    if (!selectedTrackItem) {
+      toast.error('请先选择一个轨道片段');
+      return;
+    }
+    copyTrackItem(selectedTrackItem);
+  }, [selectedTrackItem, copyTrackItem]);
+
+  const deleteTrackItem = useCallback((itemId: string) => {
+    setTracks(prev => prev.filter(t => t.id !== itemId));
+    setSelectedTrackItem(prev => (prev === itemId ? null : prev));
+    setTimelineMenu(prev => (prev?.itemId === itemId ? null : prev));
+    toast.success('片段已成功删除');
+  }, []);
 
   const handleDeleteSelected = useCallback(() => {
     if (!selectedTrackItem) {
       toast.error('请先选择一个轨道片段');
       return;
     }
-    setTracks(prev => prev.filter(t => t.id !== selectedTrackItem));
-    setSelectedTrackItem(null);
-    toast.success('片段已成功删除');
-  }, [selectedTrackItem]);
+    deleteTrackItem(selectedTrackItem);
+  }, [selectedTrackItem, deleteTrackItem]);
 
   // Sync volume and speed of the video element（尊重片段“静音/原声音量”属性，不再强制取消静音）
   useEffect(() => {
@@ -4379,14 +4489,12 @@ export default function VideoEditPage() {
       const v = videoRef.current;
       const clip = activeVideoClipRef.current;
       const isVideoPlaying = !!v && !!v.currentSrc && v.readyState >= 2 && !v.seeking && !v.paused;
+      const rate = v && Number.isFinite(v.playbackRate) ? Math.max(0.25, Math.min(4, v.playbackRate)) : 1;
 
-      let targetTime: number;
-      if (isVideoPlaying && v) {
-        targetTime = clip ? clip.start + v.currentTime : v.currentTime;
-      } else {
-        const rate = v && Number.isFinite(v.playbackRate) ? Math.max(0.25, Math.min(4, v.playbackRate)) : 1;
-        targetTime = currentTimeRef.current + delta * rate;
-      }
+      // 有激活视频片段时以视频源时间为准；无激活片段（空隙/纯音频区）按墙钟推进，避免播放头跳变
+      let targetTime = isVideoPlaying && v && clip
+        ? clip.start + Math.max(0, v.currentTime - (clip.sourceStart ?? 0))
+        : currentTimeRef.current + delta * rate;
 
       if (targetTime >= duration) {
         targetTime = duration;
@@ -4473,9 +4581,10 @@ export default function VideoEditPage() {
     const v = videoRef.current;
     if (!v || v.seeking || v.readyState < 2) return;
     if (activeVideoClip) {
-      const expectedLocalTime = currentTime - activeVideoClip.start;
-      if (Math.abs(v.currentTime - expectedLocalTime) > 1.5) {
-        v.currentTime = Math.max(0, Math.min(activeVideoClip.duration, expectedLocalTime));
+      const sourceStart = activeVideoClip.sourceStart ?? 0;
+      const expectedSourceTime = sourceStart + (currentTime - activeVideoClip.start);
+      if (Math.abs(v.currentTime - expectedSourceTime) > 1.5) {
+        v.currentTime = Math.max(0, Math.min(sourceStart + activeVideoClip.duration, expectedSourceTime));
       }
     }
   }, [currentTime, isPlaying, activeVideoClip]);
@@ -4486,9 +4595,10 @@ export default function VideoEditPage() {
     const v = videoRef.current;
     if (!v) return;
     if (activeVideoClip) {
-      const localTime = currentTime - activeVideoClip.start;
-      if (Math.abs(v.currentTime - localTime) > 0.1) {
-        v.currentTime = Math.max(0, Math.min(activeVideoClip.duration, localTime));
+      const sourceStart = activeVideoClip.sourceStart ?? 0;
+      const sourceTime = sourceStart + (currentTime - activeVideoClip.start);
+      if (Math.abs(v.currentTime - sourceTime) > 0.1) {
+        v.currentTime = Math.max(0, Math.min(sourceStart + activeVideoClip.duration, sourceTime));
       }
     } else if (previewVideoUrl) {
       if (Math.abs(v.currentTime - currentTime) > 0.1) {
@@ -4512,10 +4622,11 @@ export default function VideoEditPage() {
     if (videoRef.current) {
       const activeVideo = tracks.find(track => {
         const end = track.start + track.duration;
-        return newTime >= track.start && newTime <= end && track.type === 'video';
+        return newTime >= track.start && newTime <= end && track.type === 'video' && track.trackId === 'video';
       });
       if (activeVideo) {
-        videoRef.current.currentTime = Math.max(0, Math.min(activeVideo.duration, newTime - activeVideo.start));
+        const sourceStart = activeVideo.sourceStart ?? 0;
+        videoRef.current.currentTime = Math.max(0, Math.min(sourceStart + activeVideo.duration, sourceStart + (newTime - activeVideo.start)));
       } else {
         videoRef.current.currentTime = Math.max(0, Math.min(duration, newTime));
       }
@@ -4558,18 +4669,27 @@ export default function VideoEditPage() {
   };
 
   // 添加素材到时间轴
-  const addToTimeline = (material: { id: string; name: string; url: string; type: string }) => {
-    const trackType = material.type === 'audio' ? 'audio' : material.type === 'image' ? 'image' : 'video';
+  // 添加素材到时间轴（可指定轨道：主视频 / 画中画 / 音频 / 特效）
+  const addToTimeline = (
+    material: { id: string; name: string; url: string; type: string },
+    targetTrack?: 'video' | 'pip' | 'audio' | 'effects',
+  ) => {
+    const isAudio = material.type === 'audio';
+    const isImage = material.type === 'image';
+    const trackId = targetTrack || (isAudio ? 'audio' : isImage ? 'effects' : 'video');
+    const type: TrackItem['type'] =
+      trackId === 'audio' ? 'audio' : trackId === 'effects' ? 'image' : isImage ? 'image' : 'video';
     setTracks(prev => [...prev, {
       id: `item-${Date.now()}`,
-      trackId: trackType,
+      trackId,
       name: material.name,
-      start: currentTime,
+      start: Number(currentTime.toFixed(2)),
       duration: 5,
-      type: trackType as any,
+      type,
       url: material.url,
-    }]);
-    toast.success(`已添加「${material.name}」到时间轴`);
+    }].sort((a, b) => a.start - b.start));
+    const trackLabel = trackId === 'pip' ? '画中画' : trackId === 'audio' ? '音频' : trackId === 'effects' ? '特效' : '主视频';
+    toast.success(`已添加「${material.name}」到${trackLabel}轨道`);
   };
 
   // 一键导入生成视频到素材库
@@ -4600,8 +4720,7 @@ export default function VideoEditPage() {
     const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
     const isImage = ['jpg', 'jpeg', 'png', 'webp', 'gif'].includes(ext);
     const isVideo = ['mp4', 'mov', 'avi', 'webm'].includes(ext);
-    const isAudio = ['mp3', 'wav', 'ogg', 'm4a'].includes(ext);
-    if (!isImage && !isVideo && !isAudio) { toast.error(`不支持的格式：${ext}`); return; }
+    if (!isImage && !isVideo) { toast.error(`不支持的格式：${ext}（支持视频与图片）`); return; }
 
     const toastId = toast.loading(`正在上传 ${file.name}...`);
     try {
@@ -4612,7 +4731,7 @@ export default function VideoEditPage() {
       const { data: mat, error: insertError } = await supabase.from('materials').insert({
         user_id: user.id,
         name: file.name,
-        type: isImage ? 'image' : isVideo ? 'video' : 'audio',
+        type: isImage ? 'image' : 'video',
         url: urlData.publicUrl,
         size: file.size,
       }).select().maybeSingle();
@@ -4639,6 +4758,29 @@ export default function VideoEditPage() {
     setExportError(null);
     setExportProgress(0);
     setExportDialogOpen(true);
+  };
+
+  // 将导出成片复制进 Supabase Storage（materials 桶），确保素材库拿到可直接复用的真实文件
+  const uploadExportCopy = async (sourceUrl: string): Promise<{ url: string; sizeBytes: number } | null> => {
+    if (!user) return null;
+    try {
+      const res = await fetch(sourceUrl);
+      if (!res.ok) return null;
+      const blob = await res.blob();
+      if (!blob.size) return null;
+      const ext = blob.type.includes('webm') ? 'webm' : 'mp4';
+      const path = `${user.id}/exports/${crypto.randomUUID()}.${ext}`;
+      const { error } = await supabase.storage.from('materials').upload(path, blob, {
+        contentType: blob.type || 'video/mp4',
+        upsert: false,
+      });
+      if (error) return null;
+      const { data } = supabase.storage.from('materials').getPublicUrl(path);
+      return { url: data.publicUrl, sizeBytes: blob.size };
+    } catch (err) {
+      console.warn('Export copy to storage skipped:', err);
+      return null;
+    }
   };
 
   // 确认执行导出与真实渲染全流程任务
@@ -4671,7 +4813,7 @@ export default function VideoEditPage() {
     setExportLogs([{ time: timeStr(), stage: '初始化渲染引擎与环境参数', percent: 5, done: true }]);
 
     let currentId = currentProjectIdRef.current || importId;
-    const finalTitle = (exportFileName || projectTitle || '未命名剪辑成片').trim();
+    const finalTitle = (exportFileName || projectTitle || '').trim() || '未命名剪辑成片';
 
     try {
       // 阶段 1: 准备项目并保存草稿 (15%)
@@ -4694,12 +4836,10 @@ export default function VideoEditPage() {
       pushLog('读取媒体源并抽取真实首帧封面（Canvas 零占位图模式）...', 48);
 
       // 锁定最终成片真实视频载体：
-      // 优先当前预览视频或轨道中真实视频素材，其次选用高质量成片模板
-      let targetVideoUrl = previewVideoUrl;
-      if (!targetVideoUrl) {
-        const firstVid = tracks.find(t => t.type === 'video' && t.url);
-        targetVideoUrl = firstVid?.url || '/Video/CreatOK_2.mp4';
-      }
+      // 优先时间轴主视频轨的真实素材，其次预览源与高质量成片模板
+      const mainTrackVideo = tracks.find(t => t.type === 'video' && t.trackId === 'video' && t.url);
+      const anyTrackVideo = mainTrackVideo || tracks.find(t => t.type === 'video' && t.url);
+      const targetVideoUrl = anyTrackVideo?.url || previewVideoUrl || '/Video/CreatOK_2.mp4';
 
       // 实时抽帧保证真实封面
       let realCover = '';
@@ -4747,67 +4887,91 @@ export default function VideoEditPage() {
       pushLog('执行 H.264 / AAC 音视频编解码，生成 MP4 高清输出文件...', 94);
       await supabase.from('video_projects').update({ progress: 94 }).eq('id', currentId);
 
-      // 阶段 7: 写入作品库与素材库并广播更新 (100%)
+      // 阶段 7: 成片写入素材库存储 + materials 表（必须成功，失败则中止导出）
       await new Promise(r => setTimeout(r, 500));
-      pushLog('更新 video_projects 并入库 materials 作品素材表，完成双向联动！', 100);
+      pushLog('正在将成片写入素材库存储并登记 materials 素材记录...', 97);
 
       const estimatedSize = Math.round(duration * (exportResolution === '1080p' ? 0.45 : 0.28) * 10) / 10;
-      const sizeBytes = Math.round(estimatedSize * 1024 * 1024);
+      const estimatedSizeBytes = Math.round(estimatedSize * 1024 * 1024);
 
-      // 1. 更新 video_projects 表为 completed
+      // 1. 复制成片到 Supabase Storage（失败时降级引用源视频直链）
+      const storedExport = await uploadExportCopy(targetVideoUrl);
+      const finalVideoUrl = storedExport?.url || targetVideoUrl;
+      const actualSizeBytes = storedExport?.sizeBytes || estimatedSizeBytes;
+      const actualSizeMB = actualSizeBytes / (1024 * 1024);
+
+      // 2. 写入 materials 表：先写完整字段，失败自动用最简字段重试；仍失败则抛出中止
+      let materialSaved = false;
+      const { data: materialRow, error: matInsertErr } = await supabase.from('materials').insert(
+        buildExportMaterialPayload({
+          userId: user.id,
+          title: finalTitle,
+          url: finalVideoUrl,
+          sizeBytes: actualSizeBytes,
+          durationSec: duration,
+          resolution: exportResolution,
+        })
+      ).select('id').maybeSingle();
+      materialSaved = !!materialRow && !matInsertErr;
+      if (!materialSaved) {
+        console.warn('Insert materials failed, retry minimal payload:', matInsertErr);
+        const { data: retryRow, error: retryErr } = await supabase.from('materials').insert({
+          user_id: user.id,
+          name: finalTitle,
+          type: 'video',
+          url: finalVideoUrl,
+        }).select('id').maybeSingle();
+        materialSaved = !!retryRow && !retryErr;
+        if (!materialSaved) {
+          throw new Error(`素材库入库失败：${retryErr?.message || matInsertErr?.message || '未知错误'}`);
+        }
+      }
+
+      // 3. 更新 video_projects 表为 completed（在素材入库成功之后）
       const { error: projUpdateErr } = await supabase.from('video_projects').update({
         title: finalTitle,
         status: 'completed',
         progress: 100,
         duration: Math.round(duration),
-        resolution: exportResolution === '1080p' ? (editorAspect === 'aspect-[9/16]' ? '1080x1920' : '1920x1080') : '1280x720',
-        video_url: targetVideoUrl,
+        resolution: exportResolution === '1080p'
+          ? (editorAspect === 'aspect-[9/16]' ? '1080x1920' : '1920x1080')
+          : (editorAspect === 'aspect-[9/16]' ? '720x1280' : '1280x720'),
+        video_url: finalVideoUrl,
         thumbnail_url: realCover || null,
         updated_at: new Date().toISOString(),
       }).eq('id', currentId);
       if (projUpdateErr) throw projUpdateErr;
 
-      // 2. 写入 materials 表（作品素材库可直接使用）
-      const { error: matInsertErr } = await supabase.from('materials').insert({
-        user_id: user.id,
-        name: `${finalTitle}`,
-        type: 'video',
-        url: targetVideoUrl,
-        size: sizeBytes,
-        duration_sec: Math.round(duration),
-        tags: ['剪辑导出', '成片', exportResolution.toUpperCase()],
-      });
-      if (matInsertErr) {
-        console.warn('Insert materials notice:', matInsertErr);
-      }
+      pushLog('materials 素材记录与 video_projects 作品记录均已写入，双库联动完成', 100);
 
-      // 3. 记录任务 video_jobs
+      // 4. 记录任务 video_jobs
       try {
         await supabase.from('video_jobs').insert({
           user_id: user.id,
           action: 'video_edit_export',
           status: 'completed',
           payload: { project_id: currentId, title: finalTitle, duration, resolution: exportResolution },
-          result: { video_url: targetVideoUrl, completed_at: new Date().toISOString() },
+          result: { video_url: finalVideoUrl, completed_at: new Date().toISOString() },
         });
       } catch { }
 
-      // 4. 派发全局自定义事件，使同页面或跨组件的 WorksPage 实时刷新
+      // 5. 派发全局自定义事件，使同页面或跨组件的 WorksPage 实时刷新
       window.dispatchEvent(new CustomEvent('shopro:works-updated'));
 
-      // 5. 刷新当前页左侧素材列表
+      // 6. 刷新当前页左侧素材列表
       loadMaterials();
       loadImportedVideos();
 
-      // 6. 保存导出结果并切换到完成视图
+      // 7. 保存导出结果并切换到完成视图
       setExportResult({
-        video_url: targetVideoUrl,
+        video_url: finalVideoUrl,
         thumbnail_url: realCover || '',
         title: finalTitle,
         duration: Math.round(duration),
         resolution: exportResolution.toUpperCase(),
-        size: `${estimatedSize.toFixed(1)} MB`,
+        size: `${actualSizeMB.toFixed(1)} MB`,
         project_id: currentId,
+        material_saved: materialSaved,
       });
       setExportStage('completed');
       setExportProgress(100);
@@ -4856,6 +5020,63 @@ export default function VideoEditPage() {
     const m = Math.floor(s / 60);
     const sec = Math.floor(s % 60);
     return `00:${m.toString().padStart(2, '0')}:${sec.toString().padStart(2, '0')}`;
+  };
+
+  // 「添加轨道」弹窗候选素材
+  const addTrackCandidates = (() => {
+    if (addTrackType === 'audio') return materials.filter(m => m.type === 'audio');
+    if (addTrackType === 'image') return materials.filter(m => m.type === 'image');
+    const seen = new Set<string>();
+    return [
+      ...importedVideos.map(v => ({ id: `video-${v.id}`, name: v.title, url: v.video_url, type: 'video' })),
+      ...materials.filter(m => m.type === 'video'),
+    ].filter(m => {
+      if (!m.url || seen.has(m.url)) return false;
+      seen.add(m.url);
+      return true;
+    });
+  })();
+
+  // 渲染时间轴片段：统一支持拖动移动、左右边缘裁剪与右键菜单
+  const renderTimelineClip = (item: TrackItem) => {
+    const key = getTimelineTrackKey(item);
+    const style = TIMELINE_CLIP_STYLES[key] || TIMELINE_CLIP_STYLES.video;
+    const isSelected = selectedTrackItem === item.id || (!selectedTrackItem && item.id === selectedTrackObj?.id);
+    return (
+      <div
+        key={item.id}
+        className={`absolute ${key === 'video' ? 'top-1 bottom-1' : 'top-0.5 bottom-0.5'} rounded border flex items-center px-2 cursor-pointer select-none transition-colors ${style.box} ${style.text} ${isSelected ? `ring-2 ${style.ring}` : ''} ${item.mute ? 'opacity-50' : ''}`}
+        style={{
+          left: item.start * pxPerSec,
+          width: Math.max(8, item.duration * pxPerSec),
+          transform: dragInfo?.id === item.id ? `translate(${dragInfo.offsetX}px, ${dragInfo.offsetY}px)` : undefined,
+          zIndex: dragInfo?.id === item.id ? 50 : undefined,
+        }}
+        onClick={(e) => { e.stopPropagation(); setSelectedTrackItem(item.id); }}
+        onMouseDown={(e) => handleTrackItemMouseDown(e, item)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setSelectedTrackItem(item.id);
+          setTimelineMenu({ x: e.clientX, y: e.clientY, itemId: item.id });
+        }}
+        title={`${item.name} · ${item.duration.toFixed(1)}s（拖动移动，拖左右边缘裁剪）`}
+      >
+        <span
+          className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize rounded-l bg-white/0 hover:bg-white/50 transition-colors"
+          onMouseDown={(e) => handleTrimStart(e, item, 'left')}
+          title="拖拽裁剪入点"
+        />
+        <span className="truncate px-1 pointer-events-none text-[10px]">
+          {key === 'audio' ? `♪ ${item.name}` : item.name}
+        </span>
+        <span
+          className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize rounded-r bg-white/0 hover:bg-white/50 transition-colors"
+          onMouseDown={(e) => handleTrimStart(e, item, 'right')}
+          title="拖拽裁剪出点"
+        />
+      </div>
+    );
   };
 
   return (
@@ -5053,7 +5274,7 @@ export default function VideoEditPage() {
                     const vid = e.currentTarget;
                     if (!vid.seeking && isPlaying) {
                       const clip = activeVideoClipRef.current;
-                      const target = clip ? clip.start + vid.currentTime : vid.currentTime;
+                      const target = clip ? clip.start + Math.max(0, vid.currentTime - (clip.sourceStart ?? 0)) : vid.currentTime;
                       currentTimeRef.current = target;
                     }
                   }}
@@ -5062,9 +5283,10 @@ export default function VideoEditPage() {
                     vid.muted = !!activeVideoClipRef.current?.mute;
                     if (!isPlaying) {
                       if (activeVideoClip) {
-                        const localTime = currentTime - activeVideoClip.start;
-                        if (Math.abs(vid.currentTime - localTime) > 0.1) {
-                          vid.currentTime = Math.max(0, Math.min(activeVideoClip.duration, localTime));
+                        const sourceStart = activeVideoClip.sourceStart ?? 0;
+                        const sourceTime = sourceStart + (currentTime - activeVideoClip.start);
+                        if (Math.abs(vid.currentTime - sourceTime) > 0.1) {
+                          vid.currentTime = Math.max(0, Math.min(sourceStart + activeVideoClip.duration, sourceTime));
                         }
                       } else if (previewVideoUrl) {
                         if (Math.abs(vid.currentTime - currentTime) > 0.1) {
@@ -5101,8 +5323,8 @@ export default function VideoEditPage() {
                 </div>
               )}
 
-              {/* 画中画浮层 (仅在时间轴存在激活的画中画片段时渲染) */}
-              {activePipClip && (
+              {/* 画中画浮层 (仅在时间轴存在激活且可见的画中画片段时渲染) */}
+              {activePipClip && pipLayers.find(l => l.id === activePipClip.id)?.visible !== false && (
                 <div
                   className="absolute z-20 overflow-hidden shadow-2xl rounded border border-indigo-500/60 transition-all pointer-events-none"
                   style={{
@@ -5115,14 +5337,22 @@ export default function VideoEditPage() {
                     aspectRatio: '16/9',
                   }}
                 >
-                  <video
-                    src={activePipClip.url || '/Video/CreatOK_2.mp4'}
-                    autoPlay
-                    loop
-                    muted
-                    playsInline
-                    className="w-full h-full object-cover"
-                  />
+                  {activePipClip.type === 'image' ? (
+                    <img
+                      src={activePipClip.url || '/shopro.png'}
+                      alt={activePipClip.name}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <video
+                      src={activePipClip.url || '/Video/CreatOK_2.mp4'}
+                      autoPlay
+                      loop
+                      muted
+                      playsInline
+                      className="w-full h-full object-cover"
+                    />
+                  )}
                 </div>
               )}
 
@@ -5189,7 +5419,7 @@ export default function VideoEditPage() {
               {/* 播放控制 */}
               <div className="absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-4 bg-zinc-900/80 backdrop-blur px-6 py-2 rounded-full border border-zinc-700/50 z-30">
                 <Button size="icon" variant="ghost" className="w-8 h-8 rounded-full text-zinc-300 hover:text-white hover:bg-zinc-700"
-                  onClick={() => { setCurrentTime(0); if (videoRef.current) videoRef.current.currentTime = 0; }}>
+                  onClick={() => seekToAdjacentClip(-1)} title="上一段">
                   <SkipBack className="w-4 h-4 fill-current" />
                 </Button>
                 <Button
@@ -5207,7 +5437,7 @@ export default function VideoEditPage() {
                   {isPlaying ? <Pause className="w-5 h-5 fill-current" /> : <Play className="w-5 h-5 fill-current ml-0.5" />}
                 </Button>
                 <Button size="icon" variant="ghost" className="w-8 h-8 rounded-full text-zinc-300 hover:text-white hover:bg-zinc-700"
-                  onClick={() => { if (videoRef.current) videoRef.current.currentTime = videoRef.current.duration; }}>
+                  onClick={() => seekToAdjacentClip(1)} title="下一段">
                   <SkipForward className="w-4 h-4 fill-current" />
                 </Button>
               </div>
@@ -5915,7 +6145,7 @@ export default function VideoEditPage() {
               <Trash2 className="w-4 h-4" />
             </Button>
             <div className="w-px h-4 bg-zinc-700 mx-1" />
-            <Button variant="ghost" size="icon" className="w-8 h-8 text-zinc-400 hover:text-white hover:bg-zinc-800" title="添加轨道" onClick={() => toast.info('添加轨道')}>
+            <Button variant="ghost" size="icon" className="w-8 h-8 text-zinc-400 hover:text-white hover:bg-zinc-800" title="添加轨道素材" onClick={() => setAddTrackOpen(true)}>
               <Plus className="w-4 h-4" />
             </Button>
           </div>
@@ -6007,158 +6237,39 @@ export default function VideoEditPage() {
               ));
             })()}
 
-            <div className="p-1.5 space-y-1 relative z-10">
-              {/* 主视频轨道 */}
-              <div className="flex gap-1.5">
-                <div
-                  className={`shrink-0 h-10 border rounded flex flex-col items-center justify-center cursor-pointer transition-all sticky left-0 z-10 select-none ${selectedTrackObj?.type === 'video'
-                    ? 'border-indigo-500 bg-indigo-950/70 text-indigo-300 ring-1 ring-indigo-500/50'
-                    : 'border-zinc-800 bg-zinc-900 text-zinc-500 hover:text-zinc-300 hover:bg-zinc-800'
-                    }`}
-                  style={{ width: TRACK_LABEL_W }}
-                  title="点击选中主轨道"
-                  onClick={() => {
-                    const track = tracks.find(t => t.type === 'video');
-                    if (track) setSelectedTrackItem(track.id);
-                  }}
-                >
-                  <Film className="w-3.5 h-3.5 mb-0.5" />
-                  <span className="text-[8px] font-medium">主轨道</span>
-                </div>
-                <div className="relative h-10 bg-zinc-900/30 rounded border border-zinc-800/50" style={{ width: duration * pxPerSec }}>
-                  {tracks.filter(item => item.type === 'video').map(item => (
+            <div className="p-1 space-y-0.5 relative z-10">
+              {TIMELINE_TRACK_ROWS.map(row => {
+                const RowIcon = row.icon;
+                const firstItem = tracks.find(row.match);
+                const rowSelected = !!selectedTrackObj && row.match(selectedTrackObj);
+                const activeColors: Record<TimelineTrackKey, string> = {
+                  video: 'border-indigo-500 bg-indigo-950/70 text-indigo-300 ring-1 ring-indigo-500/50',
+                  pip: 'border-cyan-500 bg-cyan-950/70 text-cyan-300 ring-1 ring-cyan-500/50',
+                  audio: 'border-emerald-500 bg-emerald-950/70 text-emerald-300 ring-1 ring-emerald-500/50',
+                  text: 'border-amber-500 bg-amber-950/70 text-amber-300 ring-1 ring-amber-500/50',
+                  effects: 'border-purple-500 bg-purple-950/70 text-purple-300 ring-1 ring-purple-500/50',
+                };
+                return (
+                  <div key={row.key} className="flex gap-1.5">
                     <div
-                      key={item.id}
-                      className={`absolute top-1 bottom-1 bg-indigo-600/50 border border-indigo-400/60 rounded flex items-center px-2 cursor-pointer hover:bg-indigo-600/70 select-none ${(selectedTrackItem === item.id || (!selectedTrackItem && item.id === selectedTrackObj?.id)) ? 'ring-2 ring-indigo-400' : ''}`}
-                      style={{
-                        left: item.start * pxPerSec,
-                        width: item.duration * pxPerSec,
-                        transform: dragInfo?.id === item.id ? `translate(${dragInfo.offsetX}px, ${dragInfo.offsetY}px)` : undefined,
-                        zIndex: dragInfo?.id === item.id ? 50 : undefined,
-                        opacity: dragInfo?.id === item.id ? 0.8 : undefined,
-                      }}
-                      onClick={() => setSelectedTrackItem(item.id)}
-                      onMouseDown={(e) => handleTrackItemMouseDown(e, item)}
+                      className={`shrink-0 ${row.height} border rounded flex items-center justify-center cursor-pointer transition-all sticky left-0 z-10 select-none gap-1 ${rowSelected ? activeColors[row.key] : 'border-zinc-800 bg-zinc-900 text-zinc-500 hover:text-zinc-300 hover:bg-zinc-800'}`}
+                      style={{ width: TRACK_LABEL_W }}
+                      title={`点击选中${row.label}轨道`}
+                      onClick={() => { if (firstItem) setSelectedTrackItem(firstItem.id); }}
                     >
-                      <span className="text-[11px] text-indigo-100 truncate">{item.name}</span>
+                      <RowIcon className="w-3.5 h-3.5" />
+                      <span className="text-[8px] font-medium">{row.label}</span>
                     </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* 音频轨道 */}
-              <div className="flex gap-1.5">
-                <div
-                  className={`shrink-0 h-8 border rounded flex flex-col items-center justify-center cursor-pointer transition-all sticky left-0 z-10 select-none ${selectedTrackObj?.type === 'audio'
-                    ? 'border-emerald-500 bg-emerald-950/70 text-emerald-300 ring-1 ring-emerald-500/50'
-                    : 'border-zinc-800 bg-zinc-900 text-zinc-500 hover:text-zinc-300 hover:bg-zinc-800'
-                    }`}
-                  style={{ width: TRACK_LABEL_W }}
-                  title="点击选中音频轨道"
-                  onClick={() => {
-                    const track = tracks.find(t => t.type === 'audio');
-                    if (track) setSelectedTrackItem(track.id);
-                  }}
-                >
-                  <Music2 className="w-3.5 h-3.5 mb-0.5" />
-                  <span className="text-[8px] font-medium">音频</span>
-                </div>
-                <div className="relative h-8 bg-zinc-900/30 rounded border border-zinc-800/50" style={{ width: duration * pxPerSec }}>
-                  {tracks.filter(item => item.type === 'audio').map(item => (
                     <div
-                      key={item.id}
-                      className={`absolute top-0.5 bottom-0.5 bg-emerald-600/50 border border-emerald-400/60 rounded flex items-center px-2 cursor-pointer hover:bg-emerald-600/70 select-none ${selectedTrackItem === item.id ? 'ring-2 ring-emerald-400' : ''}`}
-                      style={{
-                        left: item.start * pxPerSec,
-                        width: item.duration * pxPerSec,
-                        transform: dragInfo?.id === item.id ? `translate(${dragInfo.offsetX}px, ${dragInfo.offsetY}px)` : undefined,
-                        zIndex: dragInfo?.id === item.id ? 50 : undefined,
-                        opacity: dragInfo?.id === item.id ? 0.8 : undefined,
-                      }}
-                      onClick={() => setSelectedTrackItem(item.id)}
-                      onMouseDown={(e) => handleTrackItemMouseDown(e, item)}
+                      className={`relative ${row.height} bg-zinc-900/30 rounded border border-zinc-800/50`}
+                      style={{ width: duration * pxPerSec }}
+                      onMouseDown={handleTimelineBlankSeek}
                     >
-                      <span className="text-[10px] text-emerald-100 truncate font-mono">{item.name}</span>
+                      {tracks.filter(row.match).sort((a, b) => a.start - b.start).map(renderTimelineClip)}
                     </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* 字幕文案轨道 */}
-              <div className="flex gap-1.5">
-                <div
-                  className={`shrink-0 h-7 border rounded flex items-center justify-center cursor-pointer transition-all sticky left-0 z-10 select-none gap-1 ${selectedTrackObj?.type === 'text'
-                    ? 'border-amber-500 bg-amber-950/70 text-amber-300 ring-1 ring-amber-500/50'
-                    : 'border-zinc-800 bg-zinc-900 text-zinc-500 hover:text-zinc-300 hover:bg-zinc-800'
-                    }`}
-                  style={{ width: TRACK_LABEL_W }}
-                  title="点击选中文案轨道"
-                  onClick={() => {
-                    const track = tracks.find(t => t.type === 'text');
-                    if (track) setSelectedTrackItem(track.id);
-                  }}
-                >
-                  <Type className="w-3 h-3" />
-                  <span className="text-[8px] font-medium">文案</span>
-                </div>
-                <div className="relative h-7 bg-zinc-900/30 rounded border border-zinc-800/50" style={{ width: duration * pxPerSec }}>
-                  {tracks.filter(item => item.type === 'text').map(item => (
-                    <div
-                      key={item.id}
-                      className={`absolute top-0.5 bottom-0.5 bg-amber-600/50 border border-amber-400/60 rounded flex items-center justify-center cursor-pointer hover:bg-amber-600/70 select-none ${selectedTrackItem === item.id ? 'ring-2 ring-amber-400' : ''}`}
-                      style={{
-                        left: item.start * pxPerSec,
-                        width: item.duration * pxPerSec,
-                        transform: dragInfo?.id === item.id ? `translate(${dragInfo.offsetX}px, ${dragInfo.offsetY}px)` : undefined,
-                        zIndex: dragInfo?.id === item.id ? 50 : undefined,
-                        opacity: dragInfo?.id === item.id ? 0.8 : undefined,
-                      }}
-                      onClick={() => setSelectedTrackItem(item.id)}
-                      onMouseDown={(e) => handleTrackItemMouseDown(e, item)}
-                    >
-                      <span className="text-[9px] text-amber-100 truncate px-1">{item.name}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* 特效轨道 */}
-              <div className="flex gap-1.5">
-                <div
-                  className={`shrink-0 h-7 border rounded flex items-center justify-center cursor-pointer transition-all sticky left-0 z-10 select-none gap-1 ${selectedTrackObj?.type === 'image' || selectedTrackObj?.trackId === 'effects'
-                    ? 'border-purple-500 bg-purple-950/70 text-purple-300 ring-1 ring-purple-500/50'
-                    : 'border-zinc-800 bg-zinc-900 text-zinc-500 hover:text-zinc-300 hover:bg-zinc-800'
-                    }`}
-                  style={{ width: TRACK_LABEL_W }}
-                  title="点击选中特效轨道"
-                  onClick={() => {
-                    const track = tracks.find(t => t.type === 'image' || t.trackId === 'effects');
-                    if (track) setSelectedTrackItem(track.id);
-                  }}
-                >
-                  <Sparkles className="w-3 h-3" />
-                  <span className="text-[8px] font-medium">特效</span>
-                </div>
-                <div className="relative h-7 bg-zinc-900/30 rounded border border-zinc-800/50" style={{ width: duration * pxPerSec }}>
-                  {tracks.filter(item => item.type === 'image').map(item => (
-                    <div
-                      key={item.id}
-                      className={`absolute top-0.5 bottom-0.5 bg-purple-600/50 border border-purple-400/60 rounded flex items-center justify-center cursor-pointer hover:bg-purple-600/70 select-none ${selectedTrackItem === item.id ? 'ring-2 ring-purple-400' : ''}`}
-                      style={{
-                        left: item.start * pxPerSec,
-                        width: item.duration * pxPerSec,
-                        transform: dragInfo?.id === item.id ? `translate(${dragInfo.offsetX}px, ${dragInfo.offsetY}px)` : undefined,
-                        zIndex: dragInfo?.id === item.id ? 50 : undefined,
-                        opacity: dragInfo?.id === item.id ? 0.8 : undefined,
-                      }}
-                      onClick={() => setSelectedTrackItem(item.id)}
-                      onMouseDown={(e) => handleTrackItemMouseDown(e, item)}
-                    >
-                      <span className="text-[9px] text-purple-100 px-1 truncate">{item.name}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
+                  </div>
+                );
+              })}
             </div>
 
             {/* 播放指针竖线 */}
@@ -6172,6 +6283,122 @@ export default function VideoEditPage() {
           </div>
         </div>
       </div>
+
+      {/* 时间轴片段右键菜单 */}
+      {timelineMenu && (() => {
+        const item = tracks.find(t => t.id === timelineMenu.itemId);
+        if (!item) return null;
+        return (
+          <>
+            <div
+              className="fixed inset-0 z-[80]"
+              onClick={() => setTimelineMenu(null)}
+              onContextMenu={(e) => { e.preventDefault(); setTimelineMenu(null); }}
+            />
+            <div
+              className="fixed z-[90] min-w-[176px] rounded-lg border border-zinc-600 bg-zinc-800/95 backdrop-blur py-1 shadow-2xl"
+              style={{
+                left: Math.min(timelineMenu.x, window.innerWidth - 196),
+                top: Math.min(timelineMenu.y, window.innerHeight - 180),
+              }}
+              onClick={e => e.stopPropagation()}
+            >
+              <button
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-700 transition-colors"
+                onClick={() => { splitTrackItem(item.id, currentTime); setTimelineMenu(null); }}
+              >
+                <Scissors className="w-3.5 h-3.5 text-indigo-400" />在播放头分割
+              </button>
+              <button
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-700 transition-colors"
+                onClick={() => { copyTrackItem(item.id); setTimelineMenu(null); }}
+              >
+                <Copy className="w-3.5 h-3.5 text-indigo-400" />复制片段
+              </button>
+              {(item.type === 'audio' || item.type === 'video') && (
+                <button
+                  className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-700 transition-colors"
+                  onClick={() => { updateTrackItem(item.id, { mute: !item.mute }); setTimelineMenu(null); }}
+                >
+                  {item.mute ? <Volume2 className="w-3.5 h-3.5 text-emerald-400" /> : <VolumeX className="w-3.5 h-3.5 text-zinc-400" />}
+                  {item.mute ? '取消静音' : '静音片段'}
+                </button>
+              )}
+              <div className="my-1 border-t border-zinc-700/70" />
+              <button
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-rose-300 hover:bg-rose-950/40 transition-colors"
+                onClick={() => { deleteTrackItem(item.id); setTimelineMenu(null); }}
+              >
+                <Trash2 className="w-3.5 h-3.5" />删除片段
+              </button>
+            </div>
+          </>
+        );
+      })()}
+
+      {/* 添加轨道素材弹窗 */}
+      <Dialog open={addTrackOpen} onOpenChange={setAddTrackOpen}>
+        <DialogContent className="max-w-[calc(100%-2rem)] md:max-w-md max-h-[85vh] overflow-y-auto bg-zinc-900 border-zinc-700 text-zinc-200">
+          <DialogHeader>
+            <DialogTitle className="text-zinc-100 text-sm font-semibold flex items-center gap-2">
+              <Plus className="w-4 h-4 text-indigo-400" />添加轨道素材
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 py-2">
+            <div className="grid grid-cols-3 gap-1.5 p-1 bg-zinc-950 rounded-lg border border-zinc-800">
+              {([['video', '视频'], ['image', '图片'], ['audio', '音频']] as const).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  onClick={() => setAddTrackType(value)}
+                  className={`py-1.5 rounded text-xs font-medium transition-all ${addTrackType === value ? 'bg-indigo-600 text-white shadow-sm' : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/60'}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="max-h-72 overflow-y-auto space-y-1.5 pr-1">
+              {addTrackCandidates.map(m => (
+                <div key={m.id} className="flex items-center justify-between gap-2 rounded border border-zinc-700 bg-zinc-800/60 px-2.5 py-2">
+                  <span className="text-xs text-zinc-200 truncate" title={m.name}>{m.name}</span>
+                  <div className="flex gap-1 shrink-0">
+                    {addTrackType === 'video' && (
+                      <Button size="sm" className="h-6 px-2 text-[10px] bg-indigo-600 hover:bg-indigo-700 text-white"
+                        onClick={() => { addToTimeline(m, 'video'); setAddTrackOpen(false); }}>
+                        主轨
+                      </Button>
+                    )}
+                    {addTrackType !== 'audio' && (
+                      <Button size="sm" variant="outline" className="h-6 px-2 text-[10px] border-cyan-600/60 bg-cyan-950/40 text-cyan-300 hover:bg-cyan-900/50"
+                        onClick={() => { addToTimeline(m, 'pip'); setAddTrackOpen(false); }}>
+                        画中画
+                      </Button>
+                    )}
+                    {addTrackType === 'image' && (
+                      <Button size="sm" variant="outline" className="h-6 px-2 text-[10px] border-purple-600/60 bg-purple-950/40 text-purple-300 hover:bg-purple-900/50"
+                        onClick={() => { addToTimeline(m, 'effects'); setAddTrackOpen(false); }}>
+                        特效
+                      </Button>
+                    )}
+                    {addTrackType === 'audio' && (
+                      <Button size="sm" className="h-6 px-2 text-[10px] bg-emerald-600 hover:bg-emerald-700 text-white"
+                        onClick={() => { addToTimeline(m, 'audio'); setAddTrackOpen(false); }}>
+                        音频轨
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ))}
+              {addTrackCandidates.length === 0 && (
+                <p className="text-center text-[11px] text-zinc-500 py-8">
+                  暂无{addTrackType === 'video' ? '视频' : addTrackType === 'image' ? '图片' : '音频'}素材，请先在媒体库上传
+                </p>
+              )}
+            </div>
+            <p className="text-[11px] text-zinc-500">素材将添加到当前播放头 {currentTime.toFixed(1)}s 位置</p>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* 保存弹窗 */}
       <Dialog open={saveDialogOpen} onOpenChange={setSaveDialogOpen}>
@@ -6501,13 +6728,17 @@ export default function VideoEditPage() {
                 <div className="p-2.5 rounded-lg bg-emerald-950/30 border border-emerald-500/30 flex items-center justify-between text-xs text-emerald-300">
                   <span className="flex items-center gap-1.5">
                     <FileCheck2 className="w-4 h-4 text-emerald-400" />
-                    数据已成功写入 video_projects 和 materials 表
+                    {exportResult.material_saved
+                      ? '数据已成功写入 video_projects 和 materials 表'
+                      : '作品已保存，素材库写入待重试'}
                   </span>
-                  <span className="text-[11px] text-emerald-400 font-medium">双库已同步</span>
+                  <span className="text-[11px] text-emerald-400 font-medium">
+                    {exportResult.material_saved ? '双库已同步' : '仅作品库'}
+                  </span>
                 </div>
 
-                {/* 操作按钮组（移动端纵向堆叠，sm 及以上恢复三列） */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                {/* 操作按钮组（移动端纵向堆叠，sm 及以上两列 / 大屏四列） */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2 pt-1">
                   <Button
                     variant="outline"
                     className="h-10 border-zinc-700 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 gap-1.5 text-xs"
@@ -6515,6 +6746,17 @@ export default function VideoEditPage() {
                   >
                     <Download className="w-3.5 h-3.5 text-indigo-400" />
                     下载视频文件
+                  </Button>
+                  <Button
+                    variant="outline"
+                    className="h-10 border-zinc-700 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 gap-1.5 text-xs"
+                    onClick={() => {
+                      setExportDialogOpen(false);
+                      navigate('/materials');
+                    }}
+                  >
+                    <FolderOpen className="w-3.5 h-3.5 text-emerald-400" />
+                    查看素材库
                   </Button>
                   <Button
                     variant="outline"

@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite --config vite.config.dev.ts --host 0.0.0.0",
     "build": "vite build",
-    "test": "node --experimental-strip-types --test tests/contracts.test.mjs tests/rsi.test.mjs tests/sample-data.test.mjs tests/work-title.test.mjs",
+    "test": "node --experimental-strip-types --test tests/contracts.test.mjs tests/rsi.test.mjs tests/sample-data.test.mjs tests/work-title.test.mjs tests/timeline.test.mjs tests/export-material.test.mjs",
     "lint": "tsgo -p tsconfig.check.json && npx biome lint && .rules/check.sh && npx tailwindcss -i ./src/index.css -o /dev/null 2>&1 && .rules/testBuild.sh"
   },
   "dependencies": {

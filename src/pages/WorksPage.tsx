@@ -789,7 +789,7 @@ async function seedTestUserVideos(userId: string) {
   useEffect(() => { loadProjects(); }, [loadProjects]);
 
   // ── 生成成功后作品列表自动同步（免手动刷新/切换页面触发）──
-  // 1) Supabase Realtime 监听 video_projects 的 INSERT/UPDATE（跨标签页/窗口生效）；
+  // 1) Supabase Realtime 监听 video_projects / materials 的 INSERT/UPDATE（跨标签页/窗口生效）；
   // 2) 工作台落库后派发的自定义事件，通知同标签页内已挂载的作品视图即时刷新；
   // 3) 页面重新聚焦/可见时静默兜底刷新（覆盖 Realtime 断线场景）。
   useEffect(() => {
@@ -799,21 +799,27 @@ async function seedTestUserVideos(userId: string) {
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => { loadProjects(true); }, 600);
     };
+    // 视频导出会同时写入 video_projects 与 materials，收到同步信号时让素材库重新拉取
+    const refreshWorksAndMaterials = () => {
+      scheduleReload();
+      setMatLoaded(false);
+    };
     const channel = supabase
       .channel(`works-page-video-projects-${user.id}`)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'video_projects', filter: `user_id=eq.${user.id}` }, scheduleReload)
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'video_projects', filter: `user_id=eq.${user.id}` }, scheduleReload)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'materials', filter: `user_id=eq.${user.id}` }, refreshWorksAndMaterials)
       .subscribe();
     const onVisible = () => { if (document.visibilityState === 'visible') scheduleReload(); };
     window.addEventListener('focus', onVisible);
     document.addEventListener('visibilitychange', onVisible);
-    window.addEventListener('shopro:works-updated', scheduleReload);
+    window.addEventListener('shopro:works-updated', refreshWorksAndMaterials);
     return () => {
       if (timer) clearTimeout(timer);
       supabase.removeChannel(channel);
       window.removeEventListener('focus', onVisible);
       document.removeEventListener('visibilitychange', onVisible);
-      window.removeEventListener('shopro:works-updated', scheduleReload);
+      window.removeEventListener('shopro:works-updated', refreshWorksAndMaterials);
     };
   }, [user, loadProjects]);
 

@@ -3,8 +3,8 @@
  *
  * 规则口径（前后端与数据库三处一致）：
  *  - 新用户注册默认 20 积分（见 supabase/migrations/00025_credit_rules_e2e.sql）
- *  - 每次视频生成固定消耗 10 积分（10 积分 = 1 元）
- *  - 剩余积分 ≥ 10 才可生成；不足时直接拦截并自动弹出「积分管理与充值」弹窗
+ *  - 视频生成默认单价 10 积分/次；工作台按「分辨率 × 时长」动态计价并显式传入 cost
+ *  - 剩余积分不足当前单价时直接拦截并自动弹出「积分管理与充值」弹窗
  *
  * 所有触发生成的入口（首页工作台 / VideoCreatePage / BatchCreatePage 等）
  * 必须复用 ensureCreditsForGeneration，禁止各自实现导致不一致。
@@ -13,7 +13,7 @@ import { supabase } from '@/db/supabase';
 import { fetchUserCredits } from '@/api/credits';
 import { toast } from 'sonner';
 
-/** 视频生成固定单价：积分/次 */
+/** 视频生成默认单价（工作台按规格动态计价）：积分/次 */
 export const VIDEO_GENERATE_COST = 10;
 
 /** 新用户注册赠送积分 */

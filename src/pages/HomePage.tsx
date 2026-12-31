@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils';
 import { supabase } from '@/db/supabase';
 import { useAuth } from '@/contexts/AuthContext';
 import { deductUserCredits } from '@/hooks/useCredits';
-import { ensureCreditsForGeneration, openCreditsDialog, VIDEO_GENERATE_COST } from '@/lib/creditGuard';
+import { ensureCreditsForGeneration, openCreditsDialog } from '@/lib/creditGuard';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -93,6 +93,11 @@ const MODELS: { label: string; id: ModelId; vendor: string; iconSymbol: string; 
 ];
 // 默认规格与工作台初始选中项一致：720P · 16:9 横版 · 5s
 const RESOLUTIONS = ['720P · 16:9 · 5s', '1080P · 9:16 · 10s', '4K · 1:1 · 8s'];
+
+// 视频生成积分按「分辨率 × 时长」计价：720P 2 积分/秒，1080P 4 积分/秒（默认 720P·5s = 10 积分）
+const VIDEO_CREDIT_RATE: Record<string, number> = { '720P': 2, '1080P': 4 };
+const getVideoCreditCost = (resolution: string, duration: number) =>
+  Math.max(1, Math.round((VIDEO_CREDIT_RATE[resolution] ?? VIDEO_CREDIT_RATE['720P']) * (Number(duration) || 5)));
 const INSPIRE_VIDEOS = [
   {
     url: '/Video/CreatOK_2.mp4',
@@ -828,6 +833,9 @@ export default function HomePage() {
     setResolution(`${res} · ${ratio} · ${dur}s`);
   };
 
+  // 当前「分辨率 × 时长」对应的实时积分消耗
+  const videoCreditCost = getVideoCreditCost(activeResolution, activeDuration);
+
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
@@ -1559,25 +1567,25 @@ export default function HomePage() {
   const handleGenerate = async () => {
     if (!prompt.trim()) { toast.error('请输入视频描述'); return; }
 
-    // 校验与扣除积分 (生成视频每次消耗 10 积分)
+    // 校验与扣除积分（按当前分辨率 × 时长动态计价）
     if (user) {
-      // 统一积分守卫：余额 < 10 直接拦截（不进入 loading、不发起任何生成/大模型请求）并自动弹出充值弹窗
-      const guard = await ensureCreditsForGeneration(user.id, VIDEO_GENERATE_COST);
+      // 统一积分守卫：余额不足当前动态价格直接拦截（不进入 loading、不发起任何生成/大模型请求）并自动弹出充值弹窗
+      const guard = await ensureCreditsForGeneration(user.id, videoCreditCost);
       if (!guard.ok) return;
 
       const videoTitle = prompt.trim().slice(0, 15) || `${model.label}视频`;
-      const deductRes = await deductUserCredits(user.id, VIDEO_GENERATE_COST, `生成AI视频《${videoTitle}》`, 'video_generate');
+      const deductRes = await deductUserCredits(user.id, videoCreditCost, `生成AI视频《${videoTitle}》`, 'video_generate');
       if (!deductRes.success) {
-        toast.error(deductRes.message || `积分不足！生成 AI 视频每次需消耗 ${VIDEO_GENERATE_COST} 积分（当前剩余 ${deductRes.creditsLeft} 积分）`, {
+        toast.error(deductRes.message || `积分不足！生成 AI 视频需消耗 ${videoCreditCost} 积分（当前剩余 ${deductRes.creditsLeft} 积分）`, {
           duration: 6000,
         });
         // 余额不足以完成本次生成：自动弹出积分管理/充值界面
         if (!deductRes.insufficientCredits) openCreditsDialog();
         return;
       }
-      toast.info(`⚡ 已扣除 ${VIDEO_GENERATE_COST} 积分（当前剩余 ${deductRes.creditsLeft} 积分），AI 视频生成任务已成功启动！`);
+      toast.info(`⚡ 已扣除 ${videoCreditCost} 积分（当前剩余 ${deductRes.creditsLeft} 积分），AI 视频生成任务已成功启动！`);
     } else {
-      toast.info(`⚡ 已扣除 ${VIDEO_GENERATE_COST} 积分，AI 视频生成任务已成功启动！`);
+      toast.info(`⚡ 已扣除 ${videoCreditCost} 积分，AI 视频生成任务已成功启动！`);
     }
 
     // 提交瞬间对表单上下文做快照：后续轮询成功后的落库（标题/提示词/封面/参数）一律以快照为准，
@@ -2633,7 +2641,12 @@ export default function HomePage() {
 
                         {/* 时长 */}
                         <div className="space-y-2">
-                          <label className="text-[11px] text-white/40 block font-medium">时长</label>
+                          <div className="flex items-center justify-between">
+                            <label className="text-[11px] text-white/40 block font-medium">时长</label>
+                            <span className="text-[11px] font-semibold text-amber-300">
+                              预计消耗 <span key={videoCreditCost} className="credit-cost-pop inline-block">{videoCreditCost}</span> 积分
+                            </span>
+                          </div>
                           <div className="flex items-center gap-3">
                             <input
                               type="range"
@@ -2704,11 +2717,18 @@ export default function HomePage() {
                         <Mic className="w-4 h-4" />
                       </button>
                       <button onClick={handleGenerate}
-                        className="flex items-center justify-center gap-1 px-2.5 py-1.5 md:px-4 md:py-2 rounded-xl text-[11px] sm:text-sm font-semibold transition-all duration-200 hover:scale-105 active:scale-95 shrink-0"
-                        style={{ background: 'linear-gradient(135deg,#22c55e,#16a34a)', color: '#fff', boxShadow: '0 0 20px rgba(34,197,94,0.35)' }}>
-                        <Play className="w-3.5 h-3.5 fill-current" />
-                        <span className="sm:hidden whitespace-nowrap">生成 · {VIDEO_GENERATE_COST}积分</span>
-                        <span className="hidden sm:inline whitespace-nowrap">AI视频生成 · {VIDEO_GENERATE_COST}积分</span>
+                        className="group relative flex items-center justify-center gap-1.5 overflow-hidden rounded-xl px-2.5 py-1.5 md:px-4 md:py-2 text-[11px] sm:text-sm font-semibold text-white transition-all duration-300 hover:brightness-110 shrink-0"
+                        style={{ background: 'linear-gradient(135deg,#ff6b00 0%,#ff3d81 55%,#a855f7 100%)', boxShadow: '0 0 22px rgba(255,61,129,0.38), inset 0 1px 0 rgba(255,255,255,0.25)' }}>
+                        {/* 常驻流光扫过 */}
+                        <span className="credit-button-shine pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/35 to-transparent" />
+                        <Play className="relative z-10 w-3.5 h-3.5 fill-current" />
+                        <span className="relative z-10 flex items-center gap-1 whitespace-nowrap">
+                          <span className="sm:hidden">生成 ·</span>
+                          <span className="hidden sm:inline tracking-wide">AI视频生成 ·</span>
+                          <span className="inline-flex items-center rounded-full bg-white/95 px-1.5 py-[1px] text-[10px] sm:text-xs font-black text-rose-600 shadow-[0_1px_3px_rgba(0,0,0,0.25)]">
+                            <span key={videoCreditCost} className="credit-cost-pop inline-block">{videoCreditCost}积分</span>
+                          </span>
+                        </span>
                       </button>
                     </>
                   )}

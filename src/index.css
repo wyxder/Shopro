@@ -690,5 +690,40 @@
   animation: shimmerWave 2.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
+/* ── 工作台「AI视频生成」积分按钮动效 ── */
+@keyframes creditButtonShine {
+  0% {
+    transform: translateX(-180%) skewX(-18deg);
+  }
+  55%, 100% {
+    transform: translateX(280%) skewX(-18deg);
+  }
+}
+
+.credit-button-shine {
+  animation: creditButtonShine 2.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes creditPop {
+  0% {
+    transform: translateY(4px) scale(0.72);
+    opacity: 0;
+    filter: blur(2px);
+  }
+  55% {
+    transform: translateY(-1px) scale(1.12);
+    opacity: 1;
+    filter: blur(0);
+  }
+  100% {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+  }
+}
+
+.credit-cost-pop {
+  animation: creditPop 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 
 

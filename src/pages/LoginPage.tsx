@@ -9,13 +9,19 @@ import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
   Eye, EyeOff, Video, Sparkles, TrendingUp, Zap,
-  Mail, Lock, ArrowLeft, CheckCircle2, KeyRound, Phone, Loader2,
+  Mail, Lock, ArrowLeft, CheckCircle2, KeyRound, Phone, Loader2, UserPlus,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { REGISTER_BONUS_CREDITS } from '@/lib/creditGuard';
 
-// 三种模式：login / register / forgot / phone
-type Mode = 'login' | 'register' | 'forgot' | 'phone';
+// 模式：welcome（默认体验通道）/ login / register / forgot / phone
+type Mode = 'welcome' | 'login' | 'register' | 'forgot' | 'phone';
+
+// 快速免密体验账号
+const DEMO_ACCOUNTS = [
+  { user: 'test_user', pwd: 'test123456' },
+  { user: 'demo_user', pwd: 'demo123456' },
+] as const;
 
 // ── 手机号短信登录/绑定组件 ──────────────────────────────────────────────
 function PhoneSmsPanel() {
@@ -190,6 +196,68 @@ function PhoneSmsPanel() {
   );
 }
 
+// ── 快速免密体验通道（登录页默认视觉焦点） ──────────────────────────────
+function DemoAccountPanel({
+  loadingUser,
+  onLogin,
+}: {
+  loadingUser: string | null;
+  onLogin: (user: string, pwd: string) => void;
+}) {
+  return (
+    <div>
+      <p className="mb-3 flex items-center justify-center gap-1.5 text-sm font-bold text-foreground">
+        <Sparkles className="w-4 h-4 text-primary animate-pulse" />
+        快速免密体验通道
+      </p>
+      <div className="grid grid-cols-2 gap-3">
+        {DEMO_ACCOUNTS.map(({ user, pwd }) => {
+          const isPrimary = user === 'test_user';
+          const isLoading = loadingUser === user;
+          return (
+            <button
+              key={user}
+              type="button"
+              onClick={() => onLogin(user, pwd)}
+              disabled={!!loadingUser}
+              className={cn(
+                'group relative flex flex-col items-center justify-center gap-2.5 rounded-2xl border p-5',
+                'transition-all duration-300 hover:-translate-y-0.5 hover:shadow-lg',
+                'disabled:opacity-60 disabled:pointer-events-none',
+                isPrimary
+                  ? 'border-orange-500/25 bg-gradient-to-b from-orange-500/10 to-orange-500/[0.03] hover:border-orange-500/50 hover:shadow-orange-500/10'
+                  : 'border-teal-500/25 bg-gradient-to-b from-teal-500/10 to-teal-500/[0.03] hover:border-teal-500/50 hover:shadow-teal-500/10',
+              )}
+            >
+              <div
+                className={cn(
+                  'flex h-10 w-10 items-center justify-center rounded-full',
+                  isPrimary ? 'bg-orange-500/15 text-orange-500' : 'bg-teal-500/15 text-teal-500',
+                )}
+              >
+                {isLoading ? <Loader2 className="h-5 w-5 animate-spin" /> : <Zap className="h-5 w-5" />}
+              </div>
+              <div className="text-center">
+                <p
+                  className={cn(
+                    'text-sm font-bold',
+                    isPrimary
+                      ? 'text-orange-600 dark:text-orange-400'
+                      : 'text-teal-600 dark:text-teal-400',
+                  )}
+                >
+                  {user}
+                </p>
+                <p className="mt-0.5 text-[11px] text-muted-foreground">一键登录体验</p>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 const BRAND_FEATURES = [
   { icon: Zap, title: 'AI一键生成', desc: '秒出带货视频脚本，效率提升10倍' },
   { icon: Video, title: '可视化编辑', desc: '分镜时间轴，拖拽式流畅操作' },
@@ -329,14 +397,15 @@ export default function LoginPage() {
   const searchParams = new URLSearchParams(window.location.search);
   const inviteCodeParam = searchParams.get('invite');
 
-  // F-04: 默认直接进入“立即注册”界面
-  const initialMode = (searchParams.get('mode') as Mode) || 'register';
+  // 默认进入快速免密体验通道，注册入口其次
+  const initialMode = (searchParams.get('mode') as Mode) || 'welcome';
   const [mode, setMode] = useState<Mode>(initialMode);
 
   useEffect(() => {
     if (initialMode) setMode(initialMode);
   }, [initialMode]);
   const [loading, setLoading] = useState(false);
+  const [demoLoading, setDemoLoading] = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [agreed, setAgreed] = useState(false);
   const [forgotSent, setForgotSent] = useState(false);
@@ -457,13 +526,90 @@ export default function LoginPage() {
     }
   };
 
+  // 体验账号一键登录（账号不存在时自动创建）
+  const handleDemoLogin = async (user: string, pwd: string) => {
+    if (demoLoading) return;
+    setDemoLoading(user);
+    setErrors({});
+    const email = `${user}@example.com`;
+    try {
+      const { error: loginErr } = await supabase.auth.signInWithPassword({ email, password: pwd });
+      if (!loginErr) {
+        toast.success(`Demo 账号登录成功：${user}`);
+        navigate('/');
+        return;
+      }
+      if (loginErr.message.includes('Invalid login')) {
+        const { error: signUpErr, data: signUpData } = await supabase.auth.signUp({ email, password: pwd });
+        if (signUpErr) throw signUpErr;
+
+        if (signUpData?.user) {
+          try {
+            await supabase.from('profiles').upsert({
+              id: signUpData.user.id,
+              email: signUpData.user.email,
+              username: user,
+              role: 'user',
+            }, { onConflict: 'id' });
+            const { data: freePlan } = await supabase.from('plans').select('id').eq('name', '免费版').maybeSingle();
+            if (freePlan) {
+              await supabase.from('user_plans').upsert({
+                user_id: signUpData.user.id,
+                plan_id: freePlan.id,
+                credits_total: 20, // 对齐注册默认口径：新用户赠 20 积分（触发器已写入时此兜底不覆盖为旧值50）
+                credits_used: 0,
+              }, { onConflict: 'user_id' });
+            }
+          } catch (setupErr) {
+            console.error('Demo 注册后初始化失败:', setupErr);
+          }
+        }
+
+        const { error: reLoginErr } = await supabase.auth.signInWithPassword({ email, password: pwd });
+        if (reLoginErr) {
+          if (reLoginErr.message.includes('Email not confirmed')) {
+            toast.info('账号已创建，请稍等后重试');
+            return;
+          }
+          throw reLoginErr;
+        }
+        toast.success(`Demo 账号已创建并登录：${user}`);
+        navigate('/');
+      } else if (loginErr.message.includes('Email not confirmed')) {
+        toast.error('该账号邮箱尚未确认，请联系管理员');
+      } else {
+        throw loginErr;
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '操作失败';
+      let displayMsg = msg;
+      if (msg.includes('profiles') && msg.includes('does not exist')) {
+        displayMsg = '系统数据表未初始化，请联系管理员';
+      } else if (msg.includes('relation') && msg.includes('does not exist')) {
+        displayMsg = '系统数据表缺失，请联系管理员';
+      } else if (msg.includes('User already registered')) {
+        displayMsg = '该账号已存在，请直接登录';
+      } else if (msg.includes('Email not confirmed')) {
+        displayMsg = '账号邮箱尚未确认，无法登录';
+      } else if (msg.length > 80) {
+        displayMsg = '登录/注册失败，请稍后重试或联系管理员';
+      }
+      toast.error(displayMsg);
+      console.error('Demo login error:', msg);
+    } finally {
+      setDemoLoading(null);
+    }
+  };
+
   const titleMap: Record<Mode, string> = {
+    welcome: '欢迎来到 Shopro',
     login: '欢迎回来',
     register: '创建账号',
     forgot: '找回密码',
     phone: '手机号验证',
   };
   const subtitleMap: Record<Mode, string> = {
+    welcome: '选择体验账号一键进入，或注册属于你的创作账号',
     login: '使用您的账号登录 Shopro-电商AIGC带货视频平台',
     register: '填写信息，开启 AI 视频创作之旅',
     forgot: '输入邮箱或用户名，我们将发送重置链接',
@@ -487,14 +633,19 @@ export default function LoginPage() {
 
         {/* 登录主体卡片 */}
         <div className="w-full max-w-md relative bg-background border border-border/60 rounded-2xl sm:rounded-3xl p-5 sm:p-6 md:p-8 shadow-xl">
-          {/* 返回按钮（找回密码/手机号模式） */}
-          {(mode === 'forgot' || mode === 'phone') && (
+          {/* 返回按钮（非默认体验页均提供返回） */}
+          {mode !== 'welcome' && (
             <button
               type="button"
-              onClick={() => { setMode('register'); setForgotSent(false); setErrors({}); }}
+              onClick={() => {
+                setMode(mode === 'login' || mode === 'register' ? 'welcome' : 'login');
+                setForgotSent(false);
+                setErrors({});
+              }}
               className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground transition-colors mb-6"
             >
-              <ArrowLeft className="w-4 h-4" />返回注册
+              <ArrowLeft className="w-4 h-4" />
+              {mode === 'login' || mode === 'register' ? '返回体验通道' : '返回登录'}
             </button>
           )}
 
@@ -504,8 +655,39 @@ export default function LoginPage() {
             <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">{subtitleMap[mode]}</p>
           </div>
 
-          {/* 找回密码成功状态 / 手机号验证面板 / 普通表单 */}
-          {mode === 'phone' ? (
+          {/* 默认体验通道 / 找回密码成功状态 / 手机号验证面板 / 普通表单 */}
+          {mode === 'welcome' ? (
+            <div className="space-y-5">
+              <DemoAccountPanel loadingUser={demoLoading} onLogin={handleDemoLogin} />
+
+              <div className="relative">
+                <div className="absolute inset-0 flex items-center"><span className="w-full border-t border-border" /></div>
+                <div className="relative flex justify-center"><span className="bg-background px-3 text-xs text-muted-foreground">或</span></div>
+              </div>
+
+              <div className="space-y-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => { setMode('register'); setErrors({}); }}
+                  className="w-full h-11 rounded-xl font-semibold border-border/70 hover:border-primary/50 hover:bg-primary/5 hover:text-primary transition-all"
+                >
+                  <UserPlus className="w-4 h-4 mr-2" />
+                  注册新账号
+                </Button>
+                <p className="text-sm text-center text-muted-foreground">
+                  已有账号？
+                  <button
+                    type="button"
+                    onClick={() => { setMode('login'); setErrors({}); }}
+                    className="text-primary font-medium hover:underline ml-1"
+                  >
+                    直接登录
+                  </button>
+                </p>
+              </div>
+            </div>
+          ) : mode === 'phone' ? (
             <PhoneSmsPanel />
           ) : forgotSent ? (
             <div className="rounded-2xl border border-success/20 bg-success/5 p-6 text-center space-y-3">
@@ -683,109 +865,7 @@ export default function LoginPage() {
             </form>
           )}
 
-          {/* Demo 账号提示 - 在登录和注册界面均显示 */}
-          {(mode === 'login' || mode === 'register') && !forgotSent && (
-            <div className="mt-4 sm:mt-6 pt-3 sm:pt-5 border-t border-border/60">
-              <p className="text-xs font-semibold text-muted-foreground mb-2 sm:mb-3 flex items-center gap-1.5 justify-center">
-                <Sparkles className="w-3.5 h-3.5 text-primary animate-pulse" /> 快速免密体验通道
-              </p>
-              <div className="grid grid-cols-2 gap-2 sm:gap-3">
-                {[{ user: 'test_user', pwd: 'test123456' }, { user: 'demo_user', pwd: 'demo123456' }].map(({ user, pwd }) => (
-                  <button
-                    key={user}
-                    type="button"
-                    onClick={async () => {
-                      setLoading(true);
-                      setErrors({});
-                      const email = `${user}@example.com`;
-                      try {
-                        const { error: loginErr } = await supabase.auth.signInWithPassword({ email, password: pwd });
-                        if (!loginErr) {
-                          toast.success(`Demo 账号登录成功：${user}`);
-                          navigate('/');
-                          return;
-                        }
-                        if (loginErr.message.includes('Invalid login')) {
-                          const { error: signUpErr, data: signUpData } = await supabase.auth.signUp({ email, password: pwd });
-                          if (signUpErr) throw signUpErr;
 
-                          if (signUpData?.user) {
-                            try {
-                              await supabase.from('profiles').upsert({
-                                id: signUpData.user.id,
-                                email: signUpData.user.email,
-                                username: user,
-                                role: 'user',
-                              }, { onConflict: 'id' });
-                              const { data: freePlan } = await supabase.from('plans').select('id').eq('name', '免费版').maybeSingle();
-                              if (freePlan) {
-                                await supabase.from('user_plans').upsert({
-                                  user_id: signUpData.user.id,
-                                  plan_id: freePlan.id,
-                                  credits_total: 20, // 对齐注册默认口径：新用户赠 20 积分（触发器已写入时此兜底不覆盖为旧值50）
-                                  credits_used: 0,
-                                }, { onConflict: 'user_id' });
-                              }
-                            } catch (setupErr) {
-                              console.error('Demo 注册后初始化失败:', setupErr);
-                            }
-                          }
-
-                          const { error: reLoginErr } = await supabase.auth.signInWithPassword({ email, password: pwd });
-                          if (reLoginErr) {
-                            if (reLoginErr.message.includes('Email not confirmed')) {
-                              toast.info('账号已创建，请稍等后重试');
-                              return;
-                            }
-                            throw reLoginErr;
-                          }
-                          toast.success(`Demo 账号已创建并登录：${user}`);
-                          navigate('/');
-                        } else if (loginErr.message.includes('Email not confirmed')) {
-                          toast.error('该账号邮箱尚未确认，请联系管理员');
-                        } else {
-                          throw loginErr;
-                        }
-                      } catch (err: unknown) {
-                        const msg = err instanceof Error ? err.message : '操作失败';
-                        let displayMsg = msg;
-                        if (msg.includes('profiles') && msg.includes('does not exist')) {
-                          displayMsg = '系统数据表未初始化，请联系管理员';
-                        } else if (msg.includes('relation') && msg.includes('does not exist')) {
-                          displayMsg = '系统数据表缺失，请联系管理员';
-                        } else if (msg.includes('User already registered')) {
-                          displayMsg = '该账号已存在，请直接登录';
-                        } else if (msg.includes('Email not confirmed')) {
-                          displayMsg = '账号邮箱尚未确认，无法登录';
-                        } else if (msg.length > 80) {
-                          displayMsg = '登录/注册失败，请稍后重试或联系管理员';
-                        }
-                        toast.error(displayMsg);
-                        console.error('Demo login error:', msg);
-                      } finally {
-                        setLoading(false);
-                      }
-                    }}
-                    disabled={loading}
-                    className={cn(
-                      "flex flex-col items-center justify-center p-3 rounded-xl border transition-all text-center text-xs group",
-                      user === 'test_user'
-                        ? "bg-orange-500/5 dark:bg-orange-500/10 border-orange-500/20 dark:border-orange-500/30 hover:bg-orange-500/10 dark:hover:bg-orange-500/20 hover:border-orange-500/40"
-                        : "bg-teal-500/5 dark:bg-teal-500/10 border-teal-500/20 dark:border-teal-500/30 hover:bg-teal-500/10 dark:hover:bg-teal-500/20 hover:border-teal-500/40"
-                    )}
-                  >
-                    <span className={cn(
-                      "font-semibold transition-colors",
-                      user === 'test_user'
-                        ? "text-orange-600 dark:text-orange-400 group-hover:text-orange-700 dark:group-hover:text-orange-300"
-                        : "text-teal-600 dark:text-teal-400 group-hover:text-teal-700 dark:group-hover:text-teal-300"
-                    )}>{user}</span>
-                    <span className="text-muted-foreground scale-90 opacity-70 mt-0.5">一键登录体验</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
       </div>
     </div>

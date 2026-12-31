@@ -763,8 +763,11 @@ async function seedTestUserVideos(userId: string) {
     const formattedData = (data ?? [])
       .map((p: any) => ({
         ...p,
-        // 标题优先展示生成时输入的提示词，统一按去空白摘要规则兜底，空提示词展示“未命名作品”
-        title: makeWorkTitle((p.prompt_text && String(p.prompt_text).trim()) ? String(p.prompt_text) : p.title),
+        // 标题以生成时写入的默认标题（提示词前 20 个字）为准；用户手动改过的标题刷新后保持原样。
+        // 仅当标题缺失/仍是表默认值时，才用提示词摘要兜底
+        title: (p.title && String(p.title).trim() && p.title !== '未命名项目')
+          ? String(p.title)
+          : makeWorkTitle(p.prompt_text, '未命名作品'),
         // 封面只保留真实帧（首帧截图/用户上传），占位图一律清空待异步首帧提取
         thumbnail_url: isRealThumbnail(p.thumbnail_url) ? p.thumbnail_url : null,
       })) as VideoProject[];

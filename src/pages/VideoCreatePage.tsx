@@ -25,7 +25,7 @@ import {
   Copy, Layers, Info,
   ShoppingBag, ExternalLink, Pencil, Search, DollarSign, Link,
 } from 'lucide-react';
-import { cn } from '@/lib/utils';
+import { cn, makeWorkTitle } from '@/lib/utils';
 import { DouyinIcon, TikTokIcon, XiaohongshuIcon } from '@/components/ui/platform-icons';
 import type { ProductFormData, PromptConfig, Shot, MaterialItem, VideoProject } from '@/types/types';
 import { sendDeepSeekStreamRequest } from '@/lib/sse';
@@ -1537,6 +1537,28 @@ function Step5Generate({ productData, promptConfig, shots, materials, onPrev, on
     };
   }, []);
 
+  // 成片自动同步到「作品素材 → 素材库」：生成成功后无需手动导入即可预览播放
+  const archiveToMaterials = async (work: Pick<VideoProject, 'title' | 'video_url' | 'duration'>) => {
+    if (!user || !work.video_url) return;
+    const workTitle = makeWorkTitle(work.title || promptConfig.prompt_text || productData.name, '带货视频');
+    const { data: existing } = await supabase
+      .from('materials')
+      .select('id')
+      .eq('user_id', user.id)
+      .eq('url', work.video_url)
+      .maybeSingle();
+    if (existing) return;
+    const { error } = await supabase.from('materials').insert({
+      user_id: user.id,
+      name: workTitle,
+      type: 'video',
+      url: work.video_url,
+      size: 0,
+      duration_sec: work.duration ?? promptConfig.duration ?? null,
+    });
+    if (error) console.error('写入作品素材库失败:', error);
+  };
+
   // 订阅 Realtime 进度更新（P1-M05）
   const subscribeToProgress = (projectId: string) => {
     const ch = supabase.channel(`project-progress-${projectId}`)
@@ -1563,6 +1585,7 @@ function Step5Generate({ productData, promptConfig, shots, materials, onPrev, on
           setProject(row as VideoProject);
           setGenerating(false);
           toast.success('视频生成完成！');
+          void archiveToMaterials(row as VideoProject);
           if (realtimeChannelRef.current) supabase.removeChannel(realtimeChannelRef.current);
           if (progressIntervalRef.current) clearInterval(progressIntervalRef.current);
         }
@@ -1602,6 +1625,7 @@ function Step5Generate({ productData, promptConfig, shots, materials, onPrev, on
         setProject(data as VideoProject);
         setGenerating(false);
         toast.success('视频生成完成！');
+        await archiveToMaterials(data as VideoProject);
         onSuccess?.(); // 清除草稿
         // 写入 video_jobs 记录
         if (user) {
@@ -1676,7 +1700,7 @@ function Step5Generate({ productData, promptConfig, shots, materials, onPrev, on
       const { data: projData, error: projErr } = await supabase.from('video_projects').insert({
         user_id: user.id,
         product_id: prodData?.id ?? null,
-        title: promptConfig.prompt_text?.trim() || productData.name?.trim() || '带货视频',
+        title: makeWorkTitle(promptConfig.prompt_text?.trim() || productData.name?.trim(), '带货视频'),
         status: 'processing',
         video_style: promptConfig.video_style,
         duration: promptConfig.duration ?? 30,

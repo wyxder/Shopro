@@ -6,7 +6,7 @@ import {
   MoreHorizontal, Maximize2, Copy, Plus, ChevronRight, Loader2, X, Download, Image as ImageIcon2, Layers, Play, User, Users2, Pencil,
   ShoppingBag, Package, Search, Check, Tag
 } from 'lucide-react';
-import { cn } from '@/lib/utils';
+import { cn, makeWorkTitle } from '@/lib/utils';
 import { supabase } from '@/db/supabase';
 import { useAuth } from '@/contexts/AuthContext';
 import { deductUserCredits } from '@/hooks/useCredits';
@@ -19,7 +19,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { UrlProductImportDialog } from '@/components/UrlProductImportDialog';
 import { sendDeepSeekStreamRequest, sendStepAudioASR, submitSeedanceVideo, querySeedanceVideo, sendStepFlashStreamRequest } from '@/lib/sse';
 import { extractVideoFirstFrame, getVideoCoverImage } from '@/lib/videoFrame';
-import { makeWorkTitle } from '@/lib/utils';
+
 import CustomModelDialog from '@/components/common/CustomModelDialog';
 import { loadCustomModels, findCustomModel, invokeCustomChatModel, extractImageUrl, extractVideoUrl } from '@/lib/customModel';
 import type { CustomModelConfig, CustomModelKind } from '@/lib/customModel';
@@ -1015,9 +1015,25 @@ export default function HomePage() {
     const coverFrame = await getVideoCoverImage(videoUrl, ctx.firstFrame || undefined);
     // 标题/提示词以提交任务瞬间的快照为准：优先展示用户输入提示词，空提示词兜底“未命名作品”
     const workTitle = makeWorkTitle(ctx.prompt);
+    const insertArchivedProject = async () => {
+      const { error } = await supabase.from('video_projects').insert({
+        user_id: ctx.userId,
+        title: workTitle,
+        prompt_text: ctx.prompt,
+        video_url: videoUrl,
+        thumbnail_url: coverFrame || null,
+        status: 'completed',
+        progress: 100,
+        video_style: ctx.modelLabel,
+        duration: ctx.duration,
+        aspect_ratio: ctx.ratio,
+        resolution: ctx.resolution,
+      });
+      if (error) console.error('补写作品存档失败:', error);
+    };
     try {
       if (dbProjectId) {
-        const { error } = await supabase.from('video_projects').update({
+        const { data: updatedProject, error } = await supabase.from('video_projects').update({
           status: 'completed',
           progress: 100,
           video_url: videoUrl,
@@ -1025,23 +1041,14 @@ export default function HomePage() {
           prompt_text: ctx.prompt,
           // 仅在成功提取到真实首帧时回写封面；空值保留待作品管理页异步抽帧重试
           ...(coverFrame ? { thumbnail_url: coverFrame } : {}),
-        }).eq('id', dbProjectId);
-        if (error) console.error('更新作品存档失败:', error);
+        }).eq('id', dbProjectId).select('id').maybeSingle();
+        // 记录被删除或 RLS 拒绝时自动补插，确保成片绝不丢失
+        if (error || !updatedProject) {
+          console.error('更新作品存档失败，改为补插:', error);
+          await insertArchivedProject();
+        }
       } else {
-        const { error } = await supabase.from('video_projects').insert({
-          user_id: ctx.userId,
-          title: workTitle,
-          prompt_text: ctx.prompt,
-          video_url: videoUrl,
-          thumbnail_url: coverFrame || null,
-          status: 'completed',
-          progress: 100,
-          video_style: ctx.modelLabel,
-          duration: ctx.duration,
-          aspect_ratio: ctx.ratio,
-          resolution: ctx.resolution,
-        });
-        if (error) console.error('补写作品存档失败:', error);
+        await insertArchivedProject();
       }
 
       // 同步写入素材库，确保「作品素材 → 素材库」也能直接预览与复用成片
@@ -1294,7 +1301,12 @@ export default function HomePage() {
         const status = data?.status;
         if (status === 'completed') {
           stopPoll(); setGenerating(false); setGenProgress(100);
-          if (data?.video_url) { setResultVideo(data.video_url); toast.success('Sora 视频生成完成！'); }
+          if (data?.video_url) {
+            setResultVideo(data.video_url);
+            toast.success('Sora 视频生成完成！');
+            // 与其他模型保持一致：Sora 成片同样自动写入作品库与素材库
+            await archiveCompletedVideo(data.video_url, null);
+          }
         } else if (status === 'failed' || status === 'cancelled') {
           stopPoll(); setGenerating(false); toast.error('视频生成失败，请重试');
         } else {
@@ -1302,7 +1314,7 @@ export default function HomePage() {
         }
       } catch (e) { console.error('sora poll error', e); }
     }, 8000);
-  }, [stopPoll]);
+  }, [stopPoll, archiveCompletedVideo]);
 
   // 轮询 Seedance 任务
   const pollSeedance = useCallback((reqId: string, dbProjectId?: string | null) => {
